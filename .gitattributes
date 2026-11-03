@@ -1,0 +1,5 @@
+# Finals de línia LF per a tothom (Windows inclòs): evita canvis fantasma i
+# scripts que no s'executen dins dels contenidors Linux
+* text=auto eol=lf
+*.png binary
+*.jpg binary

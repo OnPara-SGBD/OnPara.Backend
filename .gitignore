@@ -1,0 +1,16 @@
+# Configuració local (pot tenir contrasenyes)
+.env
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+
+# Editors i sistema
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

@@ -1,0 +1,99 @@
+# OnPara · backend
+#
+# Engega-ho tot:   docker compose up
+# Atura-ho:        docker compose down
+# Esborra dades:   docker compose down -v   (torna a executar init.sql en engegar)
+#
+# Funciona sense fitxer .env: tots els valors tenen un per defecte.
+# Si en vols canviar algun, copia .env.example a .env i edita'l.
+
+name: onpara
+
+services:
+  # Redis 8: l'SGBD principal (porta Time Series, JSON i Search de sèrie)
+  redis:
+    image: redis:8
+    command: ["redis-server", "/usr/local/etc/redis/redis.conf"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - ./db/redis/redis.conf:/usr/local/etc/redis/redis.conf:ro
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # PostgreSQL 17: dades que han de durar (usuaris, horaris, historial)
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-onpara}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-onpara}
+      POSTGRES_DB: ${POSTGRES_DB:-onpara}
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./db/postgres/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # API (FastAPI): el que crida l'app web. Es recarrega sola quan canvies el codi.
+  api:
+    build: ./api
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      DATABASE_URL: postgresql://${POSTGRES_USER:-onpara}:${POSTGRES_PASSWORD:-onpara}@postgres:5432/${POSTGRES_DB:-onpara}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
+      JWT_SECRET: ${JWT_SECRET:-canvia-aquest-secret}
+      # A Windows, perquè --reload detecti els canvis dels fitxers
+      WATCHFILES_FORCE_POLLING: "true"
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./api:/code
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+
+  # Ingesta: recol·lector del feed de Renfe i workers. Ha de funcionar sempre (RNF-07).
+  # Després de canviar-ne el codi: docker compose restart ingest
+  ingest:
+    build: ./ingest
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      DATABASE_URL: postgresql://${POSTGRES_USER:-onpara}:${POSTGRES_PASSWORD:-onpara}@postgres:5432/${POSTGRES_DB:-onpara}
+    volumes:
+      - ./ingest:/code
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+
+  # RedisInsight: per veure les claus i els streams de Redis des del navegador
+  redisinsight:
+    image: redis/redisinsight:latest
+    ports:
+      - "5540:5540"
+    environment:
+      RI_REDIS_HOST: redis
+      RI_REDIS_PORT: "6379"
+      RI_REDIS_ALIAS: OnPara
+    volumes:
+      - redisinsight-data:/data
+    depends_on:
+      - redis
+
+volumes:
+  redis-data:
+  postgres-data:
+  redisinsight-data:
