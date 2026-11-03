@@ -1,4 +1,4 @@
-"""Carrega l'horari oficial de Renfe (GTFS estàtic) a PostgreSQL (RD-09).
+"""Carrega l'horari oficial de Renfe (GTFS estàtic) a PostgreSQL (RD-09 · bloc 2).
 
 Pendent d'implementar. Ha d'omplir, en aquest ordre per les claus foranes:
 stations, routes, calendar, calendar_dates, trips, stop_times i shapes

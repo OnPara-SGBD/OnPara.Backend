@@ -1,0 +1,273 @@
+"""Dades de prova per desenvolupar sense esperar els altres blocs.
+
+Omple PostgreSQL i Redis amb una línia R11 inventada (Girona - Barcelona-Sants),
+uns quants trens, usuaris, trajectes a la cartera, check-ins i reports, amb el
+format de db/redis/KEYS.md. Totes les dades porten el prefix "demo-".
+
+    docker compose exec api python scripts/seed_demo.py            # (re)crea les dades
+    docker compose exec api python scripts/seed_demo.py --esborrar # només les esborra
+
+Cada vegada que l'executes esborra les dades de prova anteriors i les torna a
+crear amb l'hora actual. L'estat en directe dels trens caduca al cap de 2 hores
+(com les dades reals): si desapareix, torna-la a executar.
+
+Usuaris (contrasenya de tots: onpara123): demo, jordi, marta, pau i admin.
+"""
+
+import json
+import os
+import sys
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+import psycopg
+import redis
+from argon2 import PasswordHasher
+
+DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://onpara:onpara@localhost:5432/onpara")
+REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
+
+PASSWORD = "onpara123"
+USERS = [("demo", "viatger"), ("jordi", "viatger"), ("marta", "viatger"), ("pau", "viatger"), ("admin", "admin")]
+REPUTATION = {"demo": 0.82, "jordi": 0.91, "marta": 0.64, "pau": 0.5, "admin": 0.5}
+
+# Estacions en ordre Girona -> Barcelona-Sants, amb coordenades aproximades
+# i els minuts des de Girona (com al disseny: surt 08:05 i arriba 09:24).
+STATIONS = [
+    ("demo-girona", "Girona", 41.9794, 2.8170, 0),
+    ("demo-caldes", "Caldes de Malavella", 41.8366, 2.8090, 14),
+    ("demo-sils", "Sils", 41.8086, 2.7436, 19),
+    ("demo-macanet", "Maçanet-Massanes", 41.7714, 2.6721, 26),
+    ("demo-granollers", "Granollers Centre", 41.5970, 2.2890, 57),
+    ("demo-sants", "Barcelona-Sants", 41.3792, 2.1404, 79),
+]
+TO_BCN = ["07:35", "08:05", "08:35", "09:05"]  # Girona -> Barcelona-Sants
+TO_GIRONA = ["18:05", "18:35"]                 # Barcelona-Sants -> Girona
+
+LIVE_TTL = 2 * 3600    # train:{trip_id}
+REPORT_TTL = 6 * 3600  # trip:{trip_id}:reports, incident:{id}, trip:{trip_id}:riders
+
+
+def trip_id(hhmm: str) -> str:
+    return "demo-R11-" + hhmm.replace(":", "")
+
+
+def iso(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def clean(pg: psycopg.Connection, r: redis.Redis) -> None:
+    names = [u for u, _ in USERS]
+    with pg.cursor() as cur:
+        cur.execute("SELECT id FROM reports WHERE trip_id LIKE 'demo-%'")
+        report_ids = [row[0] for row in cur.fetchall()]
+        cur.execute("SELECT id FROM users WHERE lower(username) = ANY(%s)", (names,))
+        user_ids = [row[0] for row in cur.fetchall()]
+        # Esborrar els usuaris esborra en cascada els seus trajectes, check-ins, reports i vots
+        cur.execute("DELETE FROM users WHERE lower(username) = ANY(%s)", (names,))
+        cur.execute("DELETE FROM reports WHERE trip_id LIKE 'demo-%'")
+        cur.execute("DELETE FROM trips WHERE trip_id LIKE 'demo-%'")  # i els seus stop_times
+        cur.execute("DELETE FROM routes WHERE route_id LIKE 'demo-%'")
+        cur.execute("DELETE FROM stations WHERE stop_id LIKE 'demo-%'")
+        cur.execute("DELETE FROM calendar WHERE service_id LIKE 'demo-%'")
+        cur.execute("DELETE FROM shapes WHERE shape_id LIKE 'demo-%'")
+    pg.commit()
+
+    keys = list(r.scan_iter("train:demo-*")) + list(r.scan_iter("trip:demo-*"))
+    keys += [f"incident:{rid}" for rid in report_ids]
+    if keys:
+        r.delete(*keys)
+    r.zrem("trains:geo", *[trip_id(t) for t in TO_BCN + TO_GIRONA])
+    if user_ids:
+        r.zrem("rep:ranking", *[str(uid) for uid in user_ids])
+
+
+def seed(pg: psycopg.Connection, r: redis.Redis) -> None:
+    now = datetime.now(timezone.utc)
+    today = datetime.now(ZoneInfo("Europe/Madrid")).date()
+    hasher = PasswordHasher()
+
+    with pg.cursor() as cur:
+        # --- Horari (bloc 2) -------------------------------------------------
+        cur.executemany(
+            "INSERT INTO stations (stop_id, name, lat, lon) VALUES (%s, %s, %s, %s)",
+            [(sid, name, lat, lon) for sid, name, lat, lon, _ in STATIONS],
+        )
+        cur.execute(
+            "INSERT INTO routes VALUES ('demo-R11', 'R11', 'Barcelona - Girona - Portbou (demo)', 'C2410C', 'FFFFFF')"
+        )
+        cur.execute(
+            "INSERT INTO calendar VALUES ('demo-tots', true, true, true, true, true, true, true, %s, %s)",
+            (today - timedelta(days=60), today + timedelta(days=365)),
+        )
+        cur.executemany(
+            "INSERT INTO shapes VALUES ('demo-R11', %s, %s, %s)",
+            [(i, lat, lon) for i, (_, _, lat, lon, _) in enumerate(STATIONS)],
+        )
+        for direction, departures, stations in ((0, TO_BCN, STATIONS), (1, TO_GIRONA, STATIONS[::-1])):
+            for hhmm in departures:
+                tid = trip_id(hhmm)
+                headsign = stations[-1][1]
+                cur.execute(
+                    "INSERT INTO trips VALUES (%s, 'demo-R11', 'demo-tots', %s, %s, 'demo-R11')",
+                    (tid, headsign, direction),
+                )
+                h, m = map(int, hhmm.split(":"))
+                start = timedelta(hours=h, minutes=m)
+                total = STATIONS[-1][4]
+                for seq, (sid, _, _, _, minutes) in enumerate(stations, start=1):
+                    offset = minutes if direction == 0 else total - minutes
+                    t = start + timedelta(minutes=offset)
+                    cur.execute("INSERT INTO stop_times VALUES (%s, %s, %s, %s, %s)", (tid, seq, sid, t, t))
+
+        # --- Usuaris (bloc 4) ------------------------------------------------
+        user_id: dict[str, int] = {}
+        for username, role in USERS:
+            cur.execute(
+                "INSERT INTO users (username, password_hash, role) VALUES (%s, %s, %s) RETURNING id",
+                (username, hasher.hash(PASSWORD), role),
+            )
+            user_id[username] = cur.fetchone()[0]
+
+        # --- Cartera (bloc 2) ------------------------------------------------
+        cur.executemany(
+            "INSERT INTO tickets (user_id, trip_id, service_date, origin_stop_id, destination_stop_id) "
+            "VALUES (%s, %s, %s, %s, %s)",
+            [
+                (user_id["demo"], "demo-R11-0805", today, "demo-girona", "demo-sants"),
+                (user_id["demo"], "demo-R11-1835", today, "demo-sants", "demo-girona"),
+                (user_id["demo"], "demo-R11-0805", today - timedelta(days=1), "demo-girona", "demo-sants"),
+            ],
+        )
+
+        # --- Check-ins i reports (bloc 3) ------------------------------------
+        riders = ["jordi", "marta", "pau"]
+        cur.executemany(
+            "INSERT INTO checkins (user_id, trip_id, service_date, gps_verified) VALUES (%s, 'demo-R11-0805', %s, true)",
+            [(user_id[u], today) for u in riders],
+        )
+        reports = [
+            # (alias, categoria, retard observat, comentari, estat, minuts enrere, qui confirma)
+            ("jordi", "ple", None, "Ple a partir de Sils", "fiable", 3, ["marta", "pau", "admin", "demo"]),
+            ("marta", "aturat", 4, "Aturat 4 min a Caldes", "per_confirmar", 6, ["pau"]),
+        ]
+        incidents = []
+        for alias, category, delay, comment, status, ago, voters in reports:
+            created = now - timedelta(minutes=ago)
+            cur.execute(
+                "INSERT INTO reports (user_id, trip_id, service_date, category, observed_delay_min, comment, "
+                "gps_verified, status, created_at, expires_at) "
+                "VALUES (%s, 'demo-R11-0805', %s, %s, %s, %s, true, %s, %s, %s) RETURNING id",
+                (user_id[alias], today, category, delay, comment, status, created, created + timedelta(hours=6)),
+            )
+            rid = cur.fetchone()[0]
+            cur.executemany(
+                "INSERT INTO report_votes (report_id, user_id, vote) VALUES (%s, %s, 1)",
+                [(rid, user_id[v]) for v in voters],
+            )
+            incidents.append((rid, alias, category, delay, comment, status, created, len(voters)))
+
+        # --- Moviments de reputació (bloc 4) ---------------------------------
+        cur.executemany(
+            "INSERT INTO reputation_events (user_id, delta, reason, created_at) VALUES (%s, %s, %s, %s)",
+            [
+                (user_id["demo"], 1, "Renfe ha confirmat el teu retard", now - timedelta(hours=2)),
+                (user_id["demo"], 1, "4 viatgers han confirmat «Ple»", now - timedelta(hours=1)),
+                (user_id["demo"], -1, "Vas dir puntual i anava +11 min", now - timedelta(days=2)),
+            ],
+        )
+    pg.commit()
+
+    # --- Redis: estat en directe (bloc 1) ------------------------------------
+    updated = iso(now - timedelta(seconds=20))
+    live = {
+        "demo-R11-0805": {"status": "en_curs", "delay_s": 420, "next": STATIONS[1], "pos": (41.8650, 2.8120), "speed_kmh": 86},
+        "demo-R11-0835": {"status": "programat", "delay_s": 0, "next": STATIONS[0], "pos": STATIONS[0][2:4]},
+        "demo-R11-0905": {"status": "cancellat", "delay_s": 0, "next": STATIONS[0], "pos": STATIONS[0][2:4]},
+        "demo-R11-1835": {"status": "programat", "delay_s": 0, "next": STATIONS[-1], "pos": STATIONS[-1][2:4]},
+    }
+    pipe = r.pipeline()
+    for tid, s in live.items():
+        lat, lon = s["pos"]
+        fields = {
+            "trip_id": tid,
+            "route": "R11",
+            "status": s["status"],
+            "delay_s": s["delay_s"],
+            "next_stop_id": s["next"][0],
+            "next_stop_name": s["next"][1],
+            "lat": lat,
+            "lon": lon,
+            "updated_at": updated,
+        }
+        if "speed_kmh" in s:
+            fields["speed_kmh"] = s["speed_kmh"]
+        pipe.hset(f"train:{tid}", mapping=fields)
+        pipe.expire(f"train:{tid}", LIVE_TTL)
+        if s["status"] == "en_curs":
+            pipe.geoadd("trains:geo", (lon, lat, tid))
+
+    # --- Redis: reports i viatgers (bloc 3) ----------------------------------
+    for rid, alias, category, delay, comment, status, created, confirmations in incidents:
+        incident = {
+            "report_id": rid,
+            "trip_id": "demo-R11-0805",
+            "user_id": user_id[alias],
+            "alias": alias,
+            "category": category,
+            "comment": comment,
+            "gps_verified": 1,
+            "status": status,
+            "confirmations": confirmations,
+            "denials": 0,
+            "created_at": iso(created),
+        }
+        if delay is not None:
+            incident["observed_delay_min"] = delay
+        pipe.hset(f"incident:{rid}", mapping=incident)
+        pipe.expire(f"incident:{rid}", REPORT_TTL)
+        pipe.zadd("trip:demo-R11-0805:reports", {str(rid): int(created.timestamp() * 1000)})
+        pipe.xadd(
+            "stream:reports",
+            {k: incident[k] for k in ("report_id", "trip_id", "user_id", "category", "gps_verified")}
+            | {"ts": iso(created)},
+            maxlen=100_000,
+            approximate=True,
+        )
+    pipe.expire("trip:demo-R11-0805:reports", REPORT_TTL)
+    pipe.sadd("trip:demo-R11-0805:riders", *[user_id[u] for u in riders])
+    pipe.expire("trip:demo-R11-0805:riders", REPORT_TTL)
+
+    # --- Redis: reputació (bloc 4) -------------------------------------------
+    pipe.zadd("rep:ranking", {str(user_id[u]): rep for u, rep in REPUTATION.items()})
+
+    # --- Redis: dos events d'exemple al feed (bloc 1) ------------------------
+    pipe.xadd("stream:feed", {"type": "trip_update", "trip_id": "demo-R11-0805", "route": "R11", "delay_s": 420,
+                              "stop_id": "demo-caldes", "status": "en_curs", "ts": updated}, maxlen=100_000, approximate=True)
+    pipe.xadd("stream:feed", {"type": "vehicle_position", "trip_id": "demo-R11-0805", "route": "R11",
+                              "lat": 41.8650, "lon": 2.8120, "status": "en_curs", "ts": updated}, maxlen=100_000, approximate=True)
+    pipe.execute()
+
+    # Avís als que estiguin escoltant (bloc 3 i mapa del bloc 1)
+    train = r.hgetall("train:demo-R11-0805")
+    r.publish("trip:demo-R11-0805", json.dumps({"type": "estat", "train": train}))
+    r.publish("trains:all", json.dumps({"type": "estat", "train": train}))
+
+    print("Dades de prova creades:")
+    print(f"  {len(STATIONS)} estacions, {len(TO_BCN) + len(TO_GIRONA)} trens de la R11 (demo-R11-0805 porta +7 min)")
+    print(f"  {len(USERS)} usuaris (contrasenya: {PASSWORD}): {', '.join(u for u, _ in USERS)}")
+    print("  3 trajectes a la cartera de 'demo', 3 check-ins i 2 reports al tren demo-R11-0805")
+    print(f"  Estat en directe a Redis durant {LIVE_TTL // 3600} h")
+
+
+def main() -> None:
+    with psycopg.connect(DATABASE_URL) as pg, redis.Redis.from_url(REDIS_URL, decode_responses=True) as r:
+        clean(pg, r)
+        if "--esborrar" in sys.argv:
+            print("Dades de prova esborrades.")
+            return
+        seed(pg, r)
+
+
+if __name__ == "__main__":
+    main()

@@ -57,6 +57,7 @@ services:
       - "8000:8000"
     volumes:
       - ./api:/code
+      - ./scripts:/code/scripts   # dades de prova: docker compose exec api python scripts/seed_demo.py
     depends_on:
       redis:
         condition: service_healthy

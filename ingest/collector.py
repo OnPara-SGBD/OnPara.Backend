@@ -1,7 +1,7 @@
 """Recol·lector: llegeix el feed de Renfe i n'escriu cada canvi a stream:feed.
 
 De moment només fa el bucle i marca a Redis que està viu (ingest:heartbeat),
-perquè es vegi que la ingesta funciona. Pendent (persona 1):
+perquè es vegi que la ingesta funciona. Pendent (bloc 1):
 
 - Descarregar trip_updates, vehicle_positions i alerts de Renfe (RT-07).
 - Per cada tren, afegir un event a stream:feed amb XADD ... MAXLEN ~ (RD-01, RD-13).

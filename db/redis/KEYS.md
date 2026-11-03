@@ -1,41 +1,117 @@
 # Claus de Redis
 
-Totes les claus que fa servir OnPara, amb el seu tipus. Si afegeixes una clau nova, apunta-la aquí perquè tothom sàpiga què hi ha a Redis.
+Totes les claus que fa servir OnPara, qui les escriu i quins camps tenen. Això és el **contracte entre blocs**: cada bloc pot llegir les claus dels altres confiant en aquest format, encara que el bloc que les escriu no estigui fet (mentrestant, `scripts/seed_demo.py` les omple amb dades de prova).
 
-`{trip_id}` és l'identificador del tren al feed de Renfe; `{user}` és l'id de l'usuari a PostgreSQL.
+**Si canvies un camp o afegeixes una clau, apunta-ho aquí i avisa el grup.**
 
-| Clau | Tipus | Què guarda | Caduca | Requeriment |
+`{trip_id}` és l'identificador del tren (el mateix a l'horari de PostgreSQL i al feed de Renfe); `{user_id}` és l'`id` de la taula `users`. Les dates van en ISO 8601 i UTC (`2026-11-03T07:45:20Z`).
+
+## Resum
+
+| Clau | Tipus | L'escriu | La llegeixen | Caduca |
 |---|---|---|---|---|
-| `stream:feed` | Stream | Cua d'events del feed de Renfe (un per actualització de tren) | No, acotat amb `MAXLEN` | RD-01, RD-13 |
-| `stream:reports` | Stream | Cua d'events dels reports dels viatgers | No, acotat amb `MAXLEN` | RD-01, RD-13 |
-| `train:{trip_id}` | Hash | Estat actual del tren: retard, propera parada, cancel·lat, hora de l'última dada | Sí (TTL) | RD-03, RF-11, RF-15 |
-| `trains:geo` | GEO | Posició de cada tren en circulació | Es neteja en acabar el recorregut | RD-04, RF-30, RF-17 |
-| `trains:seen` | Set | Trens vistos al feed en la darrera lectura | Proposta | RD-03 |
-| `trip:{trip_id}:reports` | Sorted Set | Reports recents del tren, ordenats per hora | Sí (TTL) | RD-06, RF-21 |
-| `trip:{trip_id}:riders` | Set | Viatgers que han fet check-in al tren | Sí (TTL) | RF-16 |
-| `incident:{id}` | Hash | Una incidència o report concret | Sí (TTL) | RD-06 |
-| `rep:ranking` | Sorted Set | Reputació actual de cada usuari (puntuació = reputació) | No | RD-07, RF-29 |
-| `ratelimit:{user}` | String (`INCR` + `EXPIRE`) | Reports fets en la finestra de temps actual | Sí | RD-08, RF-22 |
-| `ingest:heartbeat` | String | Última vegada que el recol·lector ha fet una volta (esquelet) | 90 s | RNF-07 |
+| `stream:feed` | Stream | Bloc 1 (`collector.py`) | Workers dels blocs 1, 3 i 4 | No, `MAXLEN ~ 100000` |
+| `stream:reports` | Stream | Bloc 3 (API) | Worker de reputació (bloc 4) | No, `MAXLEN ~ 100000` |
+| `train:{trip_id}` | Hash | Bloc 1 (`workers/live.py`) | Blocs 2 i 3 | 2 h, es renova a cada actualització |
+| `trains:geo` | GEO | Bloc 1 (`workers/live.py`) | Bloc 1 (mapa), bloc 3 (GPS) | Se'n treu el tren quan acaba |
+| `trip:{trip_id}:reports` | Sorted Set | Bloc 3 | Bloc 3, bloc 4 | 6 h |
+| `incident:{report_id}` | Hash | Bloc 3 | Blocs 3 i 4 | 6 h |
+| `trip:{trip_id}:riders` | Set | Bloc 3 | Bloc 3 | 6 h |
+| `ratelimit:{user_id}` | String | Bloc 3 | Bloc 3 | 10 min |
+| `rep:ranking` | Sorted Set | Bloc 4 | Blocs 3 i 4 | No |
+| `ingest:heartbeat` | String | Bloc 1 (`collector.py`) | Qualsevol, per veure que la ingesta va | 90 s |
+| Time Series de retards | Time Series | Bloc 4 (`workers/history.py`) | Bloc 4 | Ho decideix el bloc 4 |
+
+## Detall de cada clau
+
+### `train:{trip_id}` · Hash · estat en directe d'un tren
+
+| Camp | Exemple | Què és |
+|---|---|---|
+| `trip_id` | `demo-R11-0805` | Identificador del tren |
+| `route` | `R11` | Línia (`routes.short_name`) |
+| `status` | `en_curs` | `programat`, `en_curs`, `cancellat` o `finalitzat` (RF-13) |
+| `delay_s` | `420` | Retard oficial en segons; negatiu si va avançat (RF-11) |
+| `next_stop_id` | `demo-caldes` | Propera parada (`stations.stop_id`) |
+| `next_stop_name` | `Caldes de Malavella` | Nom de la propera parada, per no haver de consultar PostgreSQL |
+| `lat`, `lon` | `41.8650`, `2.8120` | Última posició coneguda |
+| `speed_kmh` | `86` | Velocitat, si Renfe la dona (si no, camp absent) |
+| `updated_at` | `2026-11-03T07:45:20Z` | Quan va arribar la dada de Renfe (RF-15: "fa 20 s") |
+
+### `trains:geo` · GEO
+
+Membre `trip_id`, amb la posició del tren. Serveix per al mapa i per comprovar si un viatger és a menys de 200 m del tren (RF-17): `GEOSEARCH trains:geo FROMLONLAT <lon> <lat> BYRADIUS 200 m`.
+
+### `stream:feed` · Stream · un event per tren i lectura del feed
+
+| Camp | Exemple | Què és |
+|---|---|---|
+| `type` | `trip_update` | `trip_update`, `vehicle_position` o `alert` |
+| `trip_id` | `demo-R11-0805` | Tren afectat (buit en un `alert` de línia) |
+| `route` | `R11` | Línia |
+| `delay_s` | `420` | Només a `trip_update` |
+| `stop_id` | `demo-caldes` | Parada a què es refereix el retard o la posició |
+| `lat`, `lon` | `41.8650`, `2.8120` | Només a `vehicle_position` |
+| `status` | `en_curs` | Mateixos valors que a `train:{trip_id}` |
+| `text` | `Obres entre Sils i Maçanet` | Només a `alert` |
+| `ts` | `2026-11-03T07:45:20Z` | Hora de la dada de Renfe |
+
+Els consumer groups que el llegeixen (proposta): `live` (bloc 1), `notifier` (bloc 3), `history` i `reputation` (bloc 4).
+
+### `stream:reports` · Stream · un event per report nou
+
+| Camp | Exemple | Què és |
+|---|---|---|
+| `report_id` | `12` | `reports.id` a PostgreSQL |
+| `trip_id` | `demo-R11-0805` | Tren |
+| `user_id` | `3` | Qui l'ha fet |
+| `category` | `retard` | Mateixos valors que `reports.category` |
+| `observed_delay_min` | `9` | Només si l'ha posat |
+| `gps_verified` | `1` | `1` o `0` |
+| `ts` | `2026-11-03T07:46:02Z` | Quan s'ha fet |
+
+### `trip:{trip_id}:reports` · Sorted Set
+
+Membre `report_id`, puntuació = hora del report en mil·lisegons Unix. `ZRANGE ... REV` dona els reports més nous primer. El detall de cada report és a `incident:{report_id}`.
+
+### `incident:{report_id}` · Hash · un report en directe
+
+| Camp | Exemple | Què és |
+|---|---|---|
+| `report_id` | `12` | `reports.id` |
+| `trip_id` | `demo-R11-0805` | Tren |
+| `user_id` | `3` | Qui l'ha fet |
+| `alias` | `jordi` | `users.username`, el que es mostra (RNF-12) |
+| `category` | `ple` | Categoria (RF-18) |
+| `observed_delay_min` | `9` | Opcional (RF-19) |
+| `comment` | `A partir de Sils` | Opcional, màxim 140 caràcters (RF-19) |
+| `gps_verified` | `1` | `1` o `0` (RF-26) |
+| `status` | `per_confirmar` | `per_confirmar` o `fiable` (RF-27); l'actualitza el bloc 4 |
+| `confirmations` | `4` | Vots +1 |
+| `denials` | `0` | Vots −1 |
+| `created_at` | `2026-11-03T07:46:02Z` | Quan s'ha fet |
+
+### `trip:{trip_id}:riders` · Set
+
+Membres `user_id` dels viatgers que han fet check-in al tren (RF-16).
+
+### `ratelimit:{user_id}` · String
+
+Comptador de reports en els darrers 10 minuts: `INCR` i, si val 1, `EXPIRE ... 600` (RF-22). El límit exacte el decideix el bloc 3.
+
+### `rep:ranking` · Sorted Set
+
+Membre `user_id`, puntuació = reputació actual entre 0 i 1. Un usuari nou val 0,5 (RF-23).
+
+### `ingest:heartbeat` · String
+
+Hora de l'última volta del recol·lector.
 
 ## Canals de Pub/Sub
 
-| Canal | Què s'hi publica | Requeriment |
+Els missatges són JSON amb un camp `type`.
+
+| Canal | L'escriu | Missatges |
 |---|---|---|
-| `trip:{trip_id}` | Canvis d'un tren concret: retard, report fiable, cancel·lació | RD-05, RF-34 |
-| `trains:all` | Canvis de qualsevol tren, per al mapa | RD-05, RF-30 |
-
-## Consumer groups (proposta)
-
-Cada worker llegeix els streams amb el seu propi consumer group, així se'n pot afegir un de nou sense tocar els altres (RNF-08). Els noms dels groups són una proposta: canvieu-los si cal.
-
-| Group | Worker | Llegeix |
-|---|---|---|
-| `live` | `ingest/workers/live.py` | `stream:feed` |
-| `history` | `ingest/workers/history.py` | `stream:feed` |
-| `reputation` | `ingest/workers/reputation.py` | `stream:feed`, `stream:reports` |
-| `notifier` | `ingest/workers/notifier.py` | `stream:feed`, `stream:reports` |
-
-## Time Series (Redis 8)
-
-Pendent de decidir el nom de les claus de l'històric de retards (RF-37, RF-38). Proposta: `ts:delay:{trip_id}`.
+| `trip:{trip_id}` | Bloc 3 | `{"type": "estat", "train": {...camps de train:{trip_id}...}}`, `{"type": "report", "report": {...camps d'incident:{report_id}...}}`, `{"type": "vots", "report_id": 12, "confirmations": 4, "denials": 0, "status": "fiable"}` |
+| `trains:all` | Bloc 1 | `{"type": "estat", "train": {...camps de train:{trip_id}...}}` |

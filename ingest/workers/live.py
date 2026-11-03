@@ -1,4 +1,4 @@
-"""Worker d'estat en directe (pendent d'implementar · persona 1).
+"""Worker d'estat en directe (pendent d'implementar · bloc 1).
 
 Llegeix stream:feed i manté l'estat actual de cada tren:
 - train:{trip_id} (Hash + TTL): retard, propera parada, cancel·lat (RD-03).

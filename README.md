@@ -37,6 +37,12 @@ El primer cop tarda uns minuts perquè descarrega les imatges. Quan acabi, obre 
 
 La documentació interactiva de l'API és a http://localhost:8000/docs.
 
+Després, en una altra finestra, carrega les [dades de prova](#dades-de-prova):
+
+```
+docker compose exec api python scripts/seed_demo.py
+```
+
 ## Ordres útils
 
 | Ordre | Què fa |
@@ -51,8 +57,25 @@ La documentació interactiva de l'API és a http://localhost:8000/docs.
 | `docker compose exec redis redis-cli` | Obre la consola de Redis |
 | `docker compose exec postgres psql -U onpara` | Obre la consola de PostgreSQL |
 | `docker compose exec api pytest` | Executa les proves de l'API |
+| `docker compose exec api python scripts/seed_demo.py` | Crea (o refà) les dades de prova |
 
 L'API es reinicia sola quan guardes un fitxer de `api/`. La ingesta no: cal `docker compose restart ingest`.
+
+## Dades de prova
+
+Perquè cada bloc pugui treballar sense esperar els altres, hi ha un script que omple les bases amb dades inventades, amb el mateix format que tindran les reals (vegeu [db/redis/KEYS.md](db/redis/KEYS.md)):
+
+```
+docker compose exec api python scripts/seed_demo.py
+```
+
+Crea una línia R11 de Girona a Barcelona-Sants amb 6 trens (el `demo-R11-0805` porta 7 minuts de retard i el `demo-R11-0905` està cancel·lat), 5 usuaris (`demo`, `jordi`, `marta`, `pau` i `admin`, tots amb la contrasenya `onpara123`), trajectes a la cartera de `demo`, check-ins i reports. Totes les dades porten el prefix `demo-`.
+
+- Es pot executar tants cops com vulguis: esborra les dades de prova anteriors i les torna a crear.
+- L'estat en directe dels trens caduca al cap de 2 hores, com el real. Si desapareix, torna-la a executar.
+- Per esborrar-les: `docker compose exec api python scripts/seed_demo.py --esborrar`.
+
+Mentre el bloc 4 no faci el login, l'API considera que totes les peticions les fa l'usuari `demo` (vegeu `api/app/auth.py`).
 
 ## Mirar les bases de dades
 
@@ -69,7 +92,7 @@ OnPara.Backend/
 │   ├── postgres/init.sql     # Esquema de PostgreSQL
 │   └── redis/
 │       ├── redis.conf        # AOF activat i límit de memòria
-│       └── KEYS.md           # Totes les claus de Redis i el seu tipus
+│       └── KEYS.md           # Contracte: totes les claus de Redis i els seus camps
 ├── ingest/                   # Python: dades d'entrada
 │   ├── collector.py          # Feed de Renfe → stream:feed
 │   ├── load_gtfs.py          # Horari oficial → PostgreSQL
@@ -77,16 +100,27 @@ OnPara.Backend/
 │   └── common/               # Configuració i bucle de consumer groups
 ├── api/                      # Python: FastAPI
 │   ├── app/
-│   │   ├── main.py           # Punt d'entrada
-│   │   ├── routers/          # Un fitxer per mòdul de l'API
-│   │   ├── services/         # Lògica de negoci
-│   │   ├── repositories/     # redis_repo.py i pg_repo.py: tot l'accés a dades
+│   │   ├── main.py           # Punt d'entrada (ja hi ha els routers dels 4 blocs)
+│   │   ├── auth.py           # current_user: qui fa la petició
+│   │   ├── routers/          # Endpoints, un fitxer per bloc
+│   │   ├── services/         # Lògica de negoci, un fitxer per bloc
+│   │   ├── repositories/     # Redis i SQL, un fitxer per bloc + les connexions compartides
 │   │   └── schemas/          # Models de dades d'entrada i sortida
 │   └── tests/
+├── scripts/seed_demo.py      # Dades de prova
 └── docs/                     # Requeriments i estructura del projecte
 ```
 
-Una petició passa sempre per **router → service → repository**. Així totes les comandes de Redis queden juntes a `redis_repo.py` i totes les consultes SQL a `pg_repo.py`, que és el que s'ensenyarà a la presentació.
+Una petició passa sempre per **router → service → repository**. Cada bloc té els seus fitxers, així ningú no toca els dels altres i gairebé no hi ha conflictes:
+
+| Bloc | Fitxers de l'API | Fitxers de la ingesta |
+|---|---|---|
+| 1 · Renfe en directe i mapa | `directe.py`, `directe_repo.py` | `collector.py`, `common/streams.py`, `workers/live.py` |
+| 2 · Horaris, trajectes i cartera | `trajectes.py`, `trajectes_repo.py` | `load_gtfs.py` |
+| 3 · Reports i temps real | `reports.py`, `reports_repo.py` | `workers/notifier.py` |
+| 4 · Usuaris, reputació i històric | `usuaris.py`, `usuaris_repo.py`, `auth.py` | `workers/history.py`, `workers/reputation.py` |
+
+`redis_repo.py` i `pg_repo.py` només tenen les connexions, que comparteixen tots els blocs.
 
 ## Com treballem amb Git
 
@@ -111,15 +145,9 @@ git pull                     # 3. torna a baixar per si hi ha canvis nous
 git push                     # 4. puja
 ```
 
-## Què falta (fase 1 del pla de treball)
+## Què falta
 
-- [ ] `ingest/load_gtfs.py`: carregar l'horari de Renfe a PostgreSQL (RD-09)
-- [ ] `ingest/collector.py`: llegir el feed GTFS-RT de Renfe i escriure a `stream:feed` (RD-01, RT-07)
-- [ ] `ingest/common/streams.py`: bucle de consumer groups amb ACK (RD-02, RNF-05)
-- [ ] `ingest/workers/live.py`: estat de cada tren a `train:{trip_id}` i `trains:geo` (RD-03, RD-04)
-- [ ] `ingest/workers/history.py`: històric de retards amb Redis Time Series (RF-37)
-- [ ] Afegir els workers al `docker-compose.yml` quan estiguin fets
-- [ ] Caddy i HTTPS per a la demo (RT-08)
+Les tasques de cada bloc són al document de repartiment de tasques del grup. A més, per a la demo falta Caddy amb HTTPS (RT-08).
 
 ## Problemes habituals
 

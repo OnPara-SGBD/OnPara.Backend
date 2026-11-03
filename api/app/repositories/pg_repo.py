@@ -1,6 +1,7 @@
-"""Totes les consultes de PostgreSQL de l'API, escrites a mà amb psycopg (sense ORM).
+"""Connexions a PostgreSQL compartides per tota l'API (psycopg, SQL a mà, sense ORM).
 
-L'esquema de les taules és a db/postgres/init.sql.
+Les consultes de cada bloc van al seu fitxer (directe_repo.py, trajectes_repo.py,
+reports_repo.py, usuaris_repo.py). L'esquema de les taules és a db/postgres/init.sql.
 """
 
 from psycopg_pool import AsyncConnectionPool

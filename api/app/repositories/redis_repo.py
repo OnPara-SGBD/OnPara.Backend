@@ -1,7 +1,7 @@
-"""Totes les comandes de Redis de l'API, juntes en un sol fitxer.
+"""Connexió a Redis compartida per tota l'API.
 
-A la presentació es pot ensenyar aquest fitxer per veure com fem servir Redis.
-Les claus i els seus tipus estan documentats a db/redis/KEYS.md.
+Les comandes de cada bloc van al seu fitxer (directe_repo.py, trajectes_repo.py,
+reports_repo.py, usuaris_repo.py). Les claus i els seus camps són a db/redis/KEYS.md.
 """
 
 from redis.asyncio import Redis

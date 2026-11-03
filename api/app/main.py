@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
 from app.repositories import pg_repo, redis_repo
-from app.routers import health
+from app.routers import directe, health, reports, trajectes, usuaris
 
 
 @asynccontextmanager
@@ -37,6 +37,10 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Cada mòdul de l'API és un router a app/routers/ (auth, stations, trips, tickets,
-# reports, map, ws...). Quan en creïs un, afegeix-lo aquí.
+# Un router per bloc (vegeu el document de repartiment de tasques). Ja hi són tots,
+# així que per afegir un endpoint no cal tocar aquest fitxer.
 app.include_router(health.router)
+app.include_router(directe.router)    # Bloc 1 · Renfe en directe i mapa
+app.include_router(trajectes.router)  # Bloc 2 · Horaris, trajectes i cartera
+app.include_router(reports.router)    # Bloc 3 · Reports i temps real
+app.include_router(usuaris.router)    # Bloc 4 · Usuaris, reputació i històric
