@@ -90,21 +90,26 @@ Una petició passa sempre per **router → service → repository**. Així totes
 
 ## Com treballem amb Git
 
-`main` és la versió bona: ningú hi puja directament. Cada tasca es fa en una branca `feature/...` i s'ajunta amb un pull request.
+Treballem directament a `main`, sense pull requests ni revisions. La norma és que, abans de pujar res, cadascú torni a baixar els canvis dels altres, resolgui els conflictes si n'hi ha i comprovi que tot funciona.
+
+El primer cop, configura Git perquè ajunti sol els canvis dels altres (només cal fer-ho una vegada a cada PC):
+
+```
+git config --global pull.rebase false
+```
+
+El cicle de cada dia:
 
 ```
 git switch main
-git pull                              # 1. baixa el que han fet els altres
-git switch -c feature/nom-de-la-tasca # 2. crea la teva branca
+git pull                     # 1. baixa el que han fet els altres
 # ... programa i prova-ho ...
 git add .
-git commit -m "Què has fet"           # 3. guarda els canvis
-git pull origin main                  # 4. torna a baixar per si hi ha canvis nous
-# resol els conflictes si n'hi ha i comprova que tot funciona
-git push -u origin feature/nom-de-la-tasca   # 5. puja la branca
+git commit -m "Què has fet"  # 2. guarda els canvis
+git pull                     # 3. torna a baixar per si hi ha canvis nous
+# si Git avisa de conflictes, resol-los i comprova que tot funciona (docker compose up)
+git push                     # 4. puja
 ```
-
-Després, a GitHub, obre el pull request cap a `main` i demana a un company que el revisi abans de fer *Merge*.
 
 ## Què falta (fase 1 del pla de treball)
 
