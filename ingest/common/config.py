@@ -14,5 +14,10 @@ RENFE_TRIP_UPDATES_URL = os.getenv("RENFE_TRIP_UPDATES_URL", "")
 RENFE_VEHICLE_POSITIONS_URL = os.getenv("RENFE_VEHICLE_POSITIONS_URL", "")
 RENFE_ALERTS_URL = os.getenv("RENFE_ALERTS_URL", "")
 
+# Horari oficial de Renfe (GTFS estàtic de Cercanías, tot Espanya). El renoven cada dia.
+GTFS_URL = os.getenv("GTFS_URL", "https://ssl.renfe.com/ftransit/Fichero_CER_FOMENTO/fomento_transit.zip")
+# Les línies de Rodalies de Catalunya són les del nucli 51 (route_id "51T0093R11"...)
+GTFS_ROUTE_PREFIX = os.getenv("GTFS_ROUTE_PREFIX", "51")
+
 # Mida màxima aproximada dels streams perquè no esgotin la memòria (RD-13)
 STREAM_MAXLEN = int(os.getenv("STREAM_MAXLEN", "100000"))

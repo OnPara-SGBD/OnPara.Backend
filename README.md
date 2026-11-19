@@ -17,6 +17,7 @@ Aquí hi ha les bases de dades (Redis 8 i PostgreSQL 17), la ingesta de dades de
 | `postgres` | PostgreSQL 17, dades que han de durar | `localhost:5432` |
 | `api` | API en Python (FastAPI) | http://localhost:8000 |
 | `ingest` | Recol·lector del feed de Renfe i workers | (no té adreça) |
+| `horari` | Carrega l'horari oficial de Renfe en engegar i cada matí | (no té adreça) |
 | `redisinsight` | Per mirar què hi ha dins de Redis | http://localhost:5540 |
 | `pgadmin` | Per mirar les taules de PostgreSQL | http://localhost:5050 |
 
@@ -76,6 +77,14 @@ Crea una línia R11 de Girona a Barcelona-Sants amb 6 trens (el `demo-R11-0805` 
 - L'estat en directe dels trens caduca al cap de 2 hores, com el real. Si desapareix, torna-la a executar.
 - Per esborrar-les: `docker compose exec api python scripts/seed_demo.py --esborrar`.
 
+## Horari de Renfe (bloc 2)
+
+El servei `horari` baixa l'horari oficial de Rodalies (el GTFS de Renfe Cercanías, línies del nucli 51) i el carrega a PostgreSQL (`stations`, `routes`, `trips`, `stop_times`...) i a l'índex d'estacions de Redis Search. Ho fa en engegar i després cada dia a les 5 del matí, perquè Renfe publica un fitxer nou cada dia. Si el fitxer no ha canviat, no fa res. La primera càrrega tarda menys d'un minut.
+
+- Carregar-lo a mà: `docker compose run --rm ingest python load_gtfs.py --forcar`
+- Només refer l'índex de Redis Search a partir de PostgreSQL: `docker compose run --rm ingest python load_gtfs.py --nomes-index`
+- La càrrega no toca les dades de prova (`demo-`) ni la cartera, els reports o els check-ins dels usuaris.
+
 ## Usuaris i sessió (bloc 4)
 
 - `POST /auth/register` crea un compte i `POST /auth/login` hi entra. Tots dos tornen un token que l'app envia a cada petició (`Authorization: Bearer <token>`). Les contrasenyes es guarden xifrades amb Argon2 i cada usuari nou comença amb reputació 0,5 a `rep:ranking`.
@@ -104,7 +113,7 @@ OnPara.Backend/
 │       └── KEYS.md           # Contracte: totes les claus de Redis i els seus camps
 ├── ingest/                   # Python: dades d'entrada
 │   ├── collector.py          # Feed de Renfe → stream:feed
-│   ├── load_gtfs.py          # Horari oficial → PostgreSQL
+│   ├── load_gtfs.py          # Horari oficial → PostgreSQL i Redis Search
 │   ├── workers/              # live, history, reputation, notifier
 │   └── common/               # Configuració i bucle de consumer groups
 ├── api/                      # Python: FastAPI

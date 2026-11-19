@@ -21,6 +21,9 @@ Totes les claus que fa servir OnPara, qui les escriu i quins camps tenen. Això 
 | `rep:ranking` | Sorted Set | Bloc 4 | Blocs 3 i 4 | No |
 | `ingest:heartbeat` | String | Bloc 1 (`collector.py`) | Qualsevol, per veure que la ingesta va | 90 s |
 | Time Series de retards | Time Series | Bloc 4 (`workers/history.py`) | Bloc 4 | Ho decideix el bloc 4 |
+| `station:{stop_id}` | Hash | Bloc 2 (`load_gtfs.py`, `seed_demo.py`) | Bloc 2 (índex `idx:stations`) | No (és una còpia de `stations`) |
+| `idx:stations` | Índex de Redis Search | Bloc 2 (`load_gtfs.py` o l'API, si no existeix) | Bloc 2 (`GET /stations`) | No |
+| `horari:versio` | String | Bloc 2 (`load_gtfs.py`) | Bloc 2 | No |
 
 ## Detall de cada clau
 
@@ -106,6 +109,26 @@ Membre `user_id`, puntuació = reputació actual entre 0 i 1. Un usuari nou val 
 ### `ingest:heartbeat` · String
 
 Hora de l'última volta del recol·lector.
+
+### `station:{stop_id}` · Hash · una estació per a la cerca
+
+Còpia de la taula `stations` de PostgreSQL (que és la font de veritat) per poder-la buscar amb Redis Search. Si es perd, `load_gtfs.py --nomes-index` la refà.
+
+| Camp | Exemple | Què és |
+|---|---|---|
+| `stop_id` | `71801` | `stations.stop_id` |
+| `name` | `Barcelona-Sants` | Nom oficial, el que es mostra |
+| `search` | `barcelona sants barna bcn` | Nom en minúscules i sense accents, més els àlies populars ("Barna"). És on es busca |
+| `lines` | `R1,R11,R2` | Línies que hi paren |
+| `loc` | `2.1410,41.3798` | `lon,lat`, per buscar estacions a prop |
+
+### `idx:stations` · índex de Redis Search (RF-04)
+
+`FT.CREATE idx:stations ON HASH PREFIX 1 station: STOPWORDS 0 SCHEMA search TEXT NOSTEM name TEXT NOSTEM WEIGHT 2 lines TAG loc GEO`. S'actualitza sol cada cop que s'escriu un `station:*`. La cerca tolera errors combinant prefixos i distància de Levenshtein per a cada paraula: `girona` → `(girona*|%girona%)`.
+
+### `horari:versio` · String
+
+SHA-256 del darrer fitxer GTFS de Renfe carregat. Si el fitxer d'avui és igual, `load_gtfs.py` no el torna a carregar.
 
 ## Canals de Pub/Sub
 

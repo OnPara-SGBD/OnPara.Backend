@@ -82,6 +82,24 @@ services:
       postgres:
         condition: service_healthy
 
+  # Horari oficial de Renfe (bloc 2, RD-09): el carrega a PostgreSQL i a Redis Search en
+  # engegar i després cada matí, perquè Renfe publica un fitxer nou cada dia.
+  # Si el fitxer no ha canviat, no fa res. Logs: docker compose logs -f horari
+  horari:
+    build: ./ingest
+    command: ["python", "-u", "load_gtfs.py", "--cada-dia"]
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      DATABASE_URL: postgresql://${POSTGRES_USER:-onpara}:${POSTGRES_PASSWORD:-onpara}@postgres:5432/${POSTGRES_DB:-onpara}
+    volumes:
+      - ./ingest:/code
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+
   # RedisInsight: per veure les claus i els streams de Redis des del navegador
   redisinsight:
     image: redis/redisinsight:latest
