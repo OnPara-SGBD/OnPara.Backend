@@ -3,6 +3,9 @@
 - GET    /stations?q=            cerca d'estacions tolerant a errors (RF-04)
 - GET    /trips?from=&to=        trens que fan un trajecte a partir d'ara (RF-05)
 - GET    /trips/recent           trajectes que he consultat sense guardar (RF-10)
+- GET    /tickets                la meva cartera: avui, propers i anteriors (RF-06, RF-09)
+- POST   /tickets                guardar un tren a la cartera (RF-06)
+- DELETE /tickets/{ticket_id}    treure'l de la cartera
 
 Cada endpoint crida el servei del bloc (app/services/trajectes.py).
 """
@@ -10,12 +13,13 @@ Cada endpoint crida el servei del bloc (app/services/trajectes.py).
 from datetime import date
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.auth import CurrentUser, current_user
 from app.config import settings
-from app.schemas.trajectes import RecentSearchOut, StationOut, TripOptionOut
+from app.repositories.trajectes_repo import TicketExists
+from app.schemas.trajectes import RecentSearchOut, StationOut, TicketIn, TicketOut, TripOptionOut
 from app.services import trajectes as service
 
 router = APIRouter(tags=["Bloc 2 · Horaris, trajectes i cartera"])
@@ -66,3 +70,42 @@ async def find_trips(
     if user is not None:
         await service.remember_search(user.id, origin, destination)
     return trips
+
+
+# --- Cartera ---------------------------------------------------------------------------
+
+@router.get("/tickets", summary="La meva cartera: el tren d'avui, els propers i els anteriors (RF-06, RF-09)")
+async def list_tickets(user: UserDep) -> list[TicketOut]:
+    return await service.list_tickets(user.id)
+
+
+@router.post(
+    "/tickets",
+    status_code=status.HTTP_201_CREATED,
+    summary="Guardar un tren a la cartera (RF-06)",
+    responses={
+        404: {"description": "El tren no fa aquest trajecte"},
+        409: {"description": "Ja el tens a la cartera"},
+    },
+)
+async def add_ticket(body: TicketIn, user: UserDep) -> TicketOut:
+    try:
+        return await service.add_ticket(user.id, body)
+    except service.TripNotFound:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Aquest tren no fa aquest trajecte.") from None
+    except TicketExists:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Aquest tren ja és a la teva cartera.") from None
+
+
+@router.delete(
+    "/tickets/{ticket_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Treure un trajecte de la cartera",
+    responses={404: {"description": "No és a la teva cartera"}},
+)
+async def delete_ticket(ticket_id: int, user: UserDep) -> Response:
+    try:
+        await service.delete_ticket(user.id, ticket_id)
+    except service.TicketNotFound:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Aquest trajecte no és a la teva cartera.") from None
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

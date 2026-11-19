@@ -143,3 +143,132 @@ def test_visitors_can_search_trips_without_an_account(client, fake_trips, fake_u
 def test_trips_need_two_different_stations(client, fake_trips, fake_users):
     assert client.get("/trips", params={"from": "79300", "to": "79300"}).status_code == 422
     assert client.get("/trips", params={"from": "79300"}).status_code == 422
+
+
+# --- Cartera (RF-06, RF-09) --------------------------------------------------------
+
+def _ticket(id_, trip_id, day, dep, arr, final=None, trip_known=True):
+    def secs(value):
+        h, m = map(int, value.split(":"))
+        return h * 3600 + m * 60
+
+    return trajectes_repo.TicketRow(
+        id_, trip_id, day, "79300", "Girona", "71801", "Barcelona-Sants", "manual",
+        "R11" if trip_known else None, "0069AA" if trip_known else None, "Barcelona-Sants" if trip_known else None,
+        secs(dep) if trip_known else None, secs(arr) if trip_known else None, final,
+    )
+
+
+@pytest.fixture
+def fake_wallet(monkeypatch):
+    rows = [
+        _ticket(1, "t0805", TODAY, "08:05", "09:24"),                         # en curs, porta +7
+        _ticket(2, "t1835", TODAY, "18:35", "19:54"),                         # aquesta tarda
+        _ticket(3, "t0705", TODAY, "07:05", "08:05"),                         # ja ha arribat
+        _ticket(4, "t0805", TODAY - timedelta(days=1), "08:05", "09:24", final=720),  # ahir, +12
+        _ticket(5, "t0905", TODAY + timedelta(days=1), "09:05", "10:24"),     # demà
+    ]
+    live_asked = []
+
+    async def list_tickets(user_id, since):
+        return rows
+
+    async def live(trip_ids):
+        live_asked.extend(trip_ids)
+        return {"t0805": {"status": "en_curs", "delay_s": "420", "next_stop_id": "79203",
+                          "next_stop_name": "Caldes de Malavella", "updated_at": "2026-11-19T07:09:40Z"}}
+
+    async def stop_time(trip_id, stop_id):
+        return 8 * 3600 + 19 * 60
+
+    monkeypatch.setattr(trajectes_repo, "list_tickets", list_tickets)
+    monkeypatch.setattr(trajectes_repo, "live_states", live)
+    monkeypatch.setattr(trajectes_repo, "stop_time", stop_time)
+    monkeypatch.setattr(service, "now_local", lambda: NOW)
+    return live_asked
+
+
+def test_wallet_puts_todays_train_first_then_upcoming_then_past(client, fake_wallet, fake_users):
+    fake_users.add("demo", "x")
+    body = client.get("/tickets").json()
+    assert [(t["id"], t["when"]) for t in body] == [
+        (1, "avui"), (2, "proper"), (5, "proper"), (3, "anterior"), (4, "anterior"),
+    ]
+    today = body[0]
+    assert today["live"]["delay_s"] == 420
+    assert today["next_stop_scheduled"] == "08:19"          # "Propera parada 08:19 -> 08:26"
+    assert body[4]["final_delay_s"] == 720 and body[4]["live"] is None   # RF-09: va arribar +12
+    # L'estat en directe (train:{trip_id}) només es demana per als trens d'avui
+    assert sorted(fake_wallet) == ["t0705", "t0805", "t1835"]
+
+
+def test_a_train_that_is_no_longer_in_the_timetable_still_shows(client, fake_users, monkeypatch):
+    fake_users.add("demo", "x")
+
+    async def list_tickets(user_id, since):
+        return [_ticket(1, "vell", TODAY - timedelta(days=3), "", "", trip_known=False)]
+
+    async def live(trip_ids):
+        return {}
+
+    monkeypatch.setattr(trajectes_repo, "list_tickets", list_tickets)
+    monkeypatch.setattr(trajectes_repo, "live_states", live)
+    monkeypatch.setattr(service, "now_local", lambda: NOW)
+    body = client.get("/tickets").json()
+    assert body[0]["when"] == "anterior" and body[0]["departure"] is None and body[0]["route"] is None
+
+
+@pytest.fixture
+def fake_new_ticket(monkeypatch):
+    created = []
+
+    async def goes(trip_id, origin, destination):
+        return (origin, destination) == ("79300", "71801")
+
+    async def create(user_id, trip_id, service_date, origin, destination, source="manual"):
+        if created:
+            raise trajectes_repo.TicketExists(trip_id)
+        created.append((user_id, trip_id, service_date))
+        return 1
+
+    async def get(user_id, ticket_id):
+        return _ticket(1, "t0905", TODAY, "09:05", "10:24")
+
+    async def live(trip_ids):
+        return {}
+
+    monkeypatch.setattr(trajectes_repo, "trip_goes", goes)
+    monkeypatch.setattr(trajectes_repo, "create_ticket", create)
+    monkeypatch.setattr(trajectes_repo, "get_ticket", get)
+    monkeypatch.setattr(trajectes_repo, "live_states", live)
+    monkeypatch.setattr(service, "now_local", lambda: NOW)
+    return created
+
+
+def test_add_ticket_saves_today_by_default(client, fake_new_ticket, fake_users):
+    fake_users.add("demo", "x")
+    body = {"trip_id": "t0905", "origin_stop_id": "79300", "destination_stop_id": "71801"}
+    response = client.post("/tickets", json=body)
+    assert response.status_code == 201
+    assert response.json()["when"] == "proper"
+    assert fake_new_ticket == [(1, "t0905", TODAY)]
+    assert client.post("/tickets", json=body).status_code == 409   # ja el té
+
+
+def test_add_ticket_checks_the_train_does_that_trip(client, fake_new_ticket, fake_users):
+    fake_users.add("demo", "x")
+    backwards = {"trip_id": "t0905", "origin_stop_id": "71801", "destination_stop_id": "79300"}
+    assert client.post("/tickets", json=backwards).status_code == 404
+    extra = {"trip_id": "t0905", "origin_stop_id": "79300", "destination_stop_id": "71801", "user_id": 2}
+    assert client.post("/tickets", json=extra).status_code == 422   # no es pot posar a la d'un altre
+
+
+def test_delete_only_my_tickets(client, fake_users, monkeypatch):
+    fake_users.add("demo", "x")
+
+    async def delete(user_id, ticket_id):
+        return ticket_id == 1
+
+    monkeypatch.setattr(trajectes_repo, "delete_ticket", delete)
+    assert client.delete("/tickets/1").status_code == 204
+    assert client.delete("/tickets/99").status_code == 404

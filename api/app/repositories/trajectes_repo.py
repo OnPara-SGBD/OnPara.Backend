@@ -13,6 +13,7 @@ import time
 from dataclasses import dataclass
 from datetime import date
 
+from psycopg import errors
 from redis.commands.search.field import GeoField, TagField, TextField
 from redis.commands.search.index_definition import IndexDefinition, IndexType
 from redis.commands.search.query import Query
@@ -169,3 +170,126 @@ async def get_recent_searches(user_id: int) -> list[tuple[str, str]]:
     """Del més recent al més antic: [(origen, destinació), ...]."""
     members = await redis.zrange(_searches_key(user_id), 0, -1, desc=True)
     return [tuple(m.split(">", 1)) for m in members if ">" in m]
+
+
+# --- PostgreSQL: la cartera (tickets) (RF-06, RF-09) ----------------------------------
+
+class TicketExists(Exception):
+    """L'usuari ja té aquest tren aquest dia a la cartera (UNIQUE de tickets)."""
+
+
+@dataclass(frozen=True)
+class TicketRow:
+    id: int
+    trip_id: str
+    service_date: date
+    origin_id: str
+    origin_name: str
+    destination_id: str
+    destination_name: str
+    source: str
+    route: str | None          # None si el tren ja no és a l'horari carregat
+    route_color: str | None
+    headsign: str | None
+    departure_s: int | None
+    arrival_s: int | None
+    final_delay_s: int | None  # de stop_delays, si el tren ja ha arribat i se sap
+
+
+_TICKET_SQL = """
+    SELECT tk.id, tk.trip_id, tk.service_date,
+           tk.origin_stop_id, so.name, tk.destination_stop_id, sd.name, tk.source,
+           r.short_name, r.color, t.headsign,
+           extract(epoch FROM a.departure_time)::int,
+           extract(epoch FROM b.arrival_time)::int,
+           coalesce(
+               (SELECT d.delay_seconds FROM stop_delays d
+                 WHERE d.trip_id = tk.trip_id AND d.service_date = tk.service_date
+                   AND d.stop_id = tk.destination_stop_id),
+               (SELECT d.delay_seconds FROM stop_delays d
+                 WHERE d.trip_id = tk.trip_id AND d.service_date = tk.service_date
+                 ORDER BY d.recorded_at DESC LIMIT 1)
+           )
+      FROM tickets tk
+      JOIN stations so ON so.stop_id = tk.origin_stop_id
+      JOIN stations sd ON sd.stop_id = tk.destination_stop_id
+      LEFT JOIN trips t  ON t.trip_id = tk.trip_id
+      LEFT JOIN routes r ON r.route_id = t.route_id
+      LEFT JOIN LATERAL (SELECT departure_time FROM stop_times
+                          WHERE trip_id = tk.trip_id AND stop_id = tk.origin_stop_id
+                          ORDER BY stop_sequence LIMIT 1) a ON true
+      LEFT JOIN LATERAL (SELECT arrival_time FROM stop_times
+                          WHERE trip_id = tk.trip_id AND stop_id = tk.destination_stop_id
+                          ORDER BY stop_sequence DESC LIMIT 1) b ON true
+"""
+
+
+async def list_tickets(user_id: int, since: date) -> list[TicketRow]:
+    """Els trajectes de la cartera des del dia `since` (els més antics no cal mostrar-los)."""
+    async with pool.connection(timeout=3) as conn:
+        cur = await conn.execute(
+            _TICKET_SQL + " WHERE tk.user_id = %s AND tk.service_date >= %s ORDER BY tk.service_date, a.departure_time",
+            (user_id, since),
+        )
+        rows = await cur.fetchall()
+    return [TicketRow(*row) for row in rows]
+
+
+async def get_ticket(user_id: int, ticket_id: int) -> TicketRow | None:
+    async with pool.connection(timeout=3) as conn:
+        cur = await conn.execute(_TICKET_SQL + " WHERE tk.user_id = %s AND tk.id = %s", (user_id, ticket_id))
+        row = await cur.fetchone()
+    return TicketRow(*row) if row else None
+
+
+async def trip_goes(trip_id: str, origin: str, destination: str) -> bool:
+    """Si el tren passa per l'origen i després per la destinació."""
+    async with pool.connection(timeout=3) as conn:
+        cur = await conn.execute(
+            """
+            SELECT 1 FROM stop_times a
+              JOIN stop_times b ON b.trip_id = a.trip_id AND b.stop_sequence > a.stop_sequence
+             WHERE a.trip_id = %s AND a.stop_id = %s AND b.stop_id = %s
+             LIMIT 1
+            """,
+            (trip_id, origin, destination),
+        )
+        return await cur.fetchone() is not None
+
+
+async def create_ticket(
+    user_id: int, trip_id: str, service_date: date, origin: str, destination: str, source: str = "manual"
+) -> int:
+    try:
+        async with pool.connection(timeout=3) as conn:
+            cur = await conn.execute(
+                """
+                INSERT INTO tickets (user_id, trip_id, service_date, origin_stop_id, destination_stop_id, source)
+                VALUES (%s, %s, %s, %s, %s, %s)
+                RETURNING id
+                """,
+                (user_id, trip_id, service_date, origin, destination, source),
+            )
+            row = await cur.fetchone()
+    except errors.UniqueViolation as exc:
+        raise TicketExists(trip_id) from exc
+    return int(row[0])
+
+
+async def delete_ticket(user_id: int, ticket_id: int) -> bool:
+    """Només esborra els trajectes del mateix usuari. Retorna si n'ha esborrat cap."""
+    async with pool.connection(timeout=3) as conn:
+        cur = await conn.execute("DELETE FROM tickets WHERE id = %s AND user_id = %s", (ticket_id, user_id))
+        return cur.rowcount > 0
+
+
+async def stop_time(trip_id: str, stop_id: str) -> int | None:
+    """Hora programada (segons GTFS) d'un tren en una parada: per a "Propera parada 08:19 → 08:26"."""
+    async with pool.connection(timeout=3) as conn:
+        cur = await conn.execute(
+            "SELECT extract(epoch FROM departure_time)::int FROM stop_times WHERE trip_id = %s AND stop_id = %s "
+            "ORDER BY stop_sequence LIMIT 1",
+            (trip_id, stop_id),
+        )
+        row = await cur.fetchone()
+    return int(row[0]) if row else None

@@ -83,6 +83,7 @@ def clean(pg: psycopg.Connection, r: redis.Redis) -> None:
         # Esborrar els usuaris esborra en cascada els seus trajectes, check-ins, reports i vots
         cur.execute("DELETE FROM users WHERE lower(username) = ANY(%s)", (names,))
         cur.execute("DELETE FROM reports WHERE trip_id LIKE 'demo-%'")
+        cur.execute("DELETE FROM stop_delays WHERE trip_id LIKE 'demo-%'")
         cur.execute("DELETE FROM trips WHERE trip_id LIKE 'demo-%'")  # i els seus stop_times
         cur.execute("DELETE FROM routes WHERE route_id LIKE 'demo-%'")
         cur.execute("DELETE FROM stations WHERE stop_id LIKE 'demo-%'")
@@ -199,6 +200,16 @@ def seed(pg: psycopg.Connection, r: redis.Redis) -> None:
                 (user_id["demo"], "demo-R11-0805", today, "demo-girona", "demo-sants"),
                 (user_id["demo"], "demo-R11-1835", today, "demo-sants", "demo-girona"),
                 (user_id["demo"], "demo-R11-0805", today - timedelta(days=1), "demo-girona", "demo-sants"),
+                (user_id["demo"], "demo-R11-1835", today - timedelta(days=2), "demo-sants", "demo-girona"),
+            ],
+        )
+        # Retard amb què van arribar els trajectes anteriors (RF-09), com al disseny: +12 i 0.
+        # En real ho escriu l'històric de retards (bloc 4); la cartera el llegeix de stop_delays.
+        cur.executemany(
+            "INSERT INTO stop_delays (trip_id, service_date, stop_id, delay_seconds) VALUES (%s, %s, %s, %s)",
+            [
+                ("demo-R11-0805", today - timedelta(days=1), "demo-sants", 12 * 60),
+                ("demo-R11-1835", today - timedelta(days=2), "demo-girona", 0),
             ],
         )
 
@@ -322,7 +333,7 @@ def seed(pg: psycopg.Connection, r: redis.Redis) -> None:
     print("Dades de prova creades:")
     print(f"  {len(STATIONS)} estacions, {len(TO_BCN) + len(TO_GIRONA)} trens de la R11 (demo-R11-0805 porta +7 min)")
     print(f"  {len(USERS)} usuaris (contrasenya: {PASSWORD}): {', '.join(u for u, _ in USERS)}")
-    print("  3 trajectes a la cartera de 'demo', 3 check-ins i 2 reports al tren demo-R11-0805")
+    print("  4 trajectes a la cartera de 'demo', 3 check-ins i 2 reports al tren demo-R11-0805")
     print(f"  Reputació: demo {reputation['demo']:.2f} (48 reports, 40 encerts), jordi {reputation['jordi']:.2f}, marta {reputation['marta']:.2f}")
     print(f"  Estat en directe a Redis durant {LIVE_TTL // 3600} h")
 

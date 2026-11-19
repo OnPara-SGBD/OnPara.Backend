@@ -17,7 +17,15 @@ from zoneinfo import ZoneInfo
 
 from app.repositories import trajectes_repo
 from app.repositories.trajectes_repo import TripRow
-from app.schemas.trajectes import LiveOut, RecentSearchOut, StationOut, StationRef, TripOptionOut
+from app.schemas.trajectes import (
+    LiveOut,
+    RecentSearchOut,
+    StationOut,
+    StationRef,
+    TicketIn,
+    TicketOut,
+    TripOptionOut,
+)
 
 MADRID = ZoneInfo("Europe/Madrid")
 DAY_S = 24 * 3600
@@ -165,3 +173,121 @@ async def recent_searches(user_id: int) -> list[RecentSearchOut]:
             )
         )
     return result
+
+
+# --- Cartera (RF-06, RF-09, RF-10) ---------------------------------------------------
+
+PAST_DAYS = 14  # quants dies enrere es mostren els trajectes anteriors
+
+
+class TripNotFound(Exception):
+    """El tren no passa per l'origen i després per la destinació."""
+
+
+class TicketNotFound(Exception):
+    """El trajecte no existeix o és d'un altre usuari."""
+
+
+def ticket_out(row: trajectes_repo.TicketRow, state: dict[str, str] | None, when: str) -> TicketOut:
+    live = live_from(state)
+    final_delay = row.final_delay_s
+    if when == "anterior" and final_delay is None and live and live.delay_s is not None:
+        final_delay = live.delay_s  # l'estat en directe encara no ha caducat
+    return TicketOut(
+        id=row.id,
+        trip_id=row.trip_id,
+        service_date=row.service_date,
+        origin=StationRef(stop_id=row.origin_id, name=row.origin_name),
+        destination=StationRef(stop_id=row.destination_id, name=row.destination_name),
+        route=row.route,
+        route_color=row.route_color,
+        headsign=row.headsign,
+        departure=hhmm(row.departure_s) if row.departure_s is not None else None,
+        arrival=hhmm(row.arrival_s) if row.arrival_s is not None else None,
+        departure_at=at(row.service_date, row.departure_s) if row.departure_s is not None else None,
+        arrival_at=at(row.service_date, row.arrival_s) if row.arrival_s is not None else None,
+        source=row.source,
+        when=when,
+        live=live if when != "anterior" else None,
+        final_delay_s=final_delay if when == "anterior" else None,
+    )
+
+
+def has_arrived(row: trajectes_repo.TicketRow, state: dict[str, str] | None, now: datetime) -> bool:
+    """Si el tren ja ha arribat a la destinació, comptant-hi el retard en directe."""
+    if row.service_date < now.date() - timedelta(days=1):
+        return True
+    if state and state.get("status") == "finalitzat":
+        return True
+    if row.arrival_s is None:  # el tren ja no és a l'horari: s'acaba el dia
+        return row.service_date < now.date()
+    delay = live_from(state).delay_s if state else None
+    arrival = at(row.service_date, row.arrival_s) + timedelta(seconds=max(delay or 0, 0))
+    return arrival < now
+
+
+def runs_today(row: trajectes_repo.TicketRow, now: datetime) -> bool:
+    """Si el tren circula avui i, per tant, train:{trip_id} parla d'aquest viatge i no d'un altre dia.
+
+    Inclou els trens de matinada del servei d'ahir (sortida de més de 24:00).
+    """
+    today = now.date()
+    return row.service_date == today or (
+        row.service_date == today - timedelta(days=1) and (row.departure_s or 0) >= DAY_S
+    )
+
+
+async def list_tickets(user_id: int) -> list[TicketOut]:
+    """Primer els que encara s'han de fer (el primer d'avui marcat "avui"), després els anteriors."""
+    now = now_local()
+    rows = await trajectes_repo.list_tickets(user_id, now.date() - timedelta(days=PAST_DAYS))
+    states = await trajectes_repo.live_states(sorted({r.trip_id for r in rows if runs_today(r, now)}))
+
+    upcoming, past = [], []
+    for row in rows:
+        state = states.get(row.trip_id) if runs_today(row, now) else None
+        (past if has_arrived(row, state, now) else upcoming).append((row, state))
+
+    far_future = datetime.max.replace(tzinfo=MADRID)
+    upcoming.sort(key=lambda item: at(item[0].service_date, item[0].departure_s) if item[0].departure_s is not None else far_future)
+    past.sort(key=lambda item: (item[0].service_date, item[0].departure_s or 0), reverse=True)
+
+    result = []
+    for i, (row, state) in enumerate(upcoming):
+        when = "avui" if i == 0 and row.service_date <= now.date() else "proper"
+        ticket = ticket_out(row, state, when)
+        if when == "avui" and ticket.live and ticket.live.next_stop_id:
+            seconds = await trajectes_repo.stop_time(row.trip_id, ticket.live.next_stop_id)
+            if seconds is not None:
+                ticket.next_stop_scheduled = hhmm(seconds)
+        result.append(ticket)
+    result += [ticket_out(row, state, "anterior") for row, state in past]
+    return result
+
+
+async def add_ticket(user_id: int, data: TicketIn) -> TicketOut:
+    """Guarda un tren a la cartera (RF-06). Llança TripNotFound o trajectes_repo.TicketExists."""
+    if data.origin_stop_id == data.destination_stop_id or not await trajectes_repo.trip_goes(
+        data.trip_id, data.origin_stop_id, data.destination_stop_id
+    ):
+        raise TripNotFound(data.trip_id)
+    service_date = data.service_date or now_local().date()
+    ticket_id = await trajectes_repo.create_ticket(
+        user_id, data.trip_id, service_date, data.origin_stop_id, data.destination_stop_id
+    )
+    return await get_ticket(user_id, ticket_id)
+
+
+async def get_ticket(user_id: int, ticket_id: int) -> TicketOut:
+    row = await trajectes_repo.get_ticket(user_id, ticket_id)
+    if row is None:
+        raise TicketNotFound(ticket_id)
+    now = now_local()
+    states = await trajectes_repo.live_states([row.trip_id]) if runs_today(row, now) else {}
+    state = states.get(row.trip_id)
+    return ticket_out(row, state, "anterior" if has_arrived(row, state, now) else "proper")
+
+
+async def delete_ticket(user_id: int, ticket_id: int) -> None:
+    if not await trajectes_repo.delete_ticket(user_id, ticket_id):
+        raise TicketNotFound(ticket_id)

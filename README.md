@@ -85,6 +85,13 @@ El servei `horari` baixa l'horari oficial de Rodalies (el GTFS de Renfe Cercaní
 - Només refer l'índex de Redis Search a partir de PostgreSQL: `docker compose run --rm ingest python load_gtfs.py --nomes-index`
 - La càrrega no toca les dades de prova (`demo-`) ni la cartera, els reports o els check-ins dels usuaris.
 
+Endpoints del bloc:
+
+- `GET /stations?q=girona`: cerca d'estacions amb Redis Search, tolerant a errors i a àlies ("Barna Sants").
+- `GET /trips?from=79300&to=71801`: trens que fan el trajecte a partir d'ara (o tot un dia amb `&date=`), cadascun amb el retard en directe de `train:{trip_id}`. Si hi ha usuari, el trajecte es recorda a `user:{id}:searches`.
+- `GET /trips/recent`: els últims trajectes consultats, amb el proper tren de cadascun.
+- `GET /tickets`, `POST /tickets` i `DELETE /tickets/{id}`: la cartera. `when` diu si és el tren d'`avui`, un de `proper` o un d'`anterior`; els anteriors porten el retard amb què van arribar (`final_delay_s`, de `stop_delays`).
+
 ## Usuaris i sessió (bloc 4)
 
 - `POST /auth/register` crea un compte i `POST /auth/login` hi entra. Tots dos tornen un token que l'app envia a cada petició (`Authorization: Bearer <token>`). Les contrasenyes es guarden xifrades amb Argon2 i cada usuari nou comença amb reputació 0,5 a `rep:ranking`.
