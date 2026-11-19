@@ -12,16 +12,16 @@ Totes les claus que fa servir OnPara, qui les escriu i quins camps tenen. Això 
 |---|---|---|---|---|
 | `stream:feed` | Stream | Bloc 1 (`collector.py`) | Workers dels blocs 1, 3 i 4 | No, `MAXLEN ~ 100000` |
 | `stream:reports` | Stream | Bloc 3 (API) | Worker de reputació (bloc 4) | No, `MAXLEN ~ 100000` |
-| `train:{trip_id}` | Hash | Bloc 1 (`workers/live.py`) | Blocs 2 i 3 | 2 h, es renova a cada actualització |
+| `train:{trip_id}` | Hash | Bloc 1 (`workers/live.py`) | Blocs 2, 3 i 4 (previsió de retard) | 2 h, es renova a cada actualització |
 | `trains:geo` | GEO | Bloc 1 (`workers/live.py`) | Bloc 1 (mapa), bloc 3 (GPS) | Se'n treu el tren quan acaba |
 | `trip:{trip_id}:reports` | Sorted Set | Bloc 3 | Bloc 3, bloc 4 | 6 h |
 | `incident:{report_id}` | Hash | Bloc 3 | Blocs 3 i 4 | 6 h |
 | `trip:{trip_id}:riders` | Set | Bloc 3 | Bloc 3 | 6 h |
 | `ratelimit:{user_id}` | String | Bloc 3 | Bloc 3 | 10 min |
 | `rep:ranking` | Sorted Set | Bloc 4 | Blocs 3 i 4 | No |
-| `rep:pending` | Sorted Set | Bloc 4 (`workers/reputation.py`) | Bloc 4 | No, se'n treu cada report quan es decideix |
+| `rep:pending` | Sorted Set | Bloc 4 (`workers/reputation.py`) | Bloc 4 | No, se'n treu cada report quan es decideix (o quan un admin l'elimina) |
 | `ingest:heartbeat` | String | Bloc 1 (`collector.py`) | Qualsevol, per veure que la ingesta va | 90 s |
-| `ts:delay:{trip_id}` | Time Series | Bloc 4 (`workers/history.py`) | Bloc 4 (estadístiques, rànquing de trens, previsió) | Retenció de 90 dies |
+| `ts:delay:{trip_id}` | Time Series | Bloc 4 (`workers/history.py`) | Bloc 4 (estadístiques, rànquing de trens amb `TS.MRANGE`, previsió) | Retenció de 90 dies |
 
 ## Detall de cada clau
 
@@ -89,7 +89,7 @@ Membre `report_id`, puntuació = hora del report en mil·lisegons Unix. `ZRANGE 
 | `observed_delay_min` | `9` | Opcional (RF-19) |
 | `comment` | `A partir de Sils` | Opcional, màxim 140 caràcters (RF-19) |
 | `gps_verified` | `1` | `1` o `0` (RF-26) |
-| `status` | `per_confirmar` | `per_confirmar`, `fiable` (RF-27) o `descartat`; l'actualitza el worker de reputació del bloc 4 |
+| `status` | `per_confirmar` | `per_confirmar`, `fiable` (RF-27), `descartat` (els posa el worker de reputació) o `eliminat` (un admin, RF-41) |
 | `confirmations` | `4` | Vots +1 |
 | `denials` | `0` | Vots −1 |
 | `created_at` | `2026-11-03T07:46:02Z` | Quan s'ha fet |
@@ -127,5 +127,5 @@ Els missatges són JSON amb un camp `type`.
 
 | Canal | L'escriu | Missatges |
 |---|---|---|
-| `trip:{trip_id}` | Blocs 3 i 4 (el worker de reputació hi envia `vots` amb el `status` nou) | `{"type": "estat", "train": {...camps de train:{trip_id}...}}`, `{"type": "report", "report": {...camps d'incident:{report_id}...}}`, `{"type": "vots", "report_id": 12, "confirmations": 4, "denials": 0, "status": "fiable"}` |
+| `trip:{trip_id}` | Blocs 3 i 4 (el worker de reputació i la moderació hi envien `vots` amb el `status` nou) | `{"type": "estat", "train": {...camps de train:{trip_id}...}}`, `{"type": "report", "report": {...camps d'incident:{report_id}...}}`, `{"type": "vots", "report_id": 12, "confirmations": 4, "denials": 0, "status": "fiable"}` |
 | `trains:all` | Bloc 1 | `{"type": "estat", "train": {...camps de train:{trip_id}...}}` |

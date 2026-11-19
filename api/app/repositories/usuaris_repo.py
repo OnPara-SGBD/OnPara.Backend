@@ -1,10 +1,13 @@
 """Bloc 4 · Usuaris, reputació i històric: totes les comandes de Redis i les consultes SQL del bloc.
 
-Claus de Redis del bloc: rep:ranking i les Time Series de retards (vegeu db/redis/KEYS.md).
+Claus de Redis del bloc: rep:ranking, rep:pending i les Time Series de retards (vegeu
+db/redis/KEYS.md). També llegeix train:{trip_id}, trip:{trip_id}:reports i incident:{id}
+(dels blocs 1 i 3) per a la previsió de retard.
 """
 
+import json
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 
 from psycopg import errors
 from redis.exceptions import ResponseError
@@ -181,3 +184,233 @@ async def get_hourly_max_delays(trip_id: str, from_ms: int, to_ms: int) -> list[
     except ResponseError:  # la sèrie no existeix
         return []
     return [(int(ts), float(value)) for ts, value in rows]
+
+
+async def get_all_hourly_max_delays(from_ms: int, to_ms: int, route: str | None = None) -> dict[str, list[tuple[int, float]]]:
+    """El mateix que get_hourly_max_delays, però de tots els trens de cop (RF-40).
+
+    TS.MRANGE ... AGGREGATION max 3600000 FILTER kind=delay [route=R11]: llegeix totes
+    les sèries que tenen aquestes etiquetes. Retorna {trip_id: [(inici de l'hora en ms, retard màxim)]}.
+    """
+    filters = ["kind=delay"] + ([f"route={route}"] if route else [])
+    rows = await redis.ts().mrange(from_ms, to_ms, filters, aggregation_type="max", bucket_size_msec=HOUR_MS)
+    series: dict[str, list[tuple[int, float]]] = {}
+    for item in rows:  # [{"ts:delay:<trip>": [etiquetes, [(ts, valor), ...]]}, ...]
+        for key, (_labels, samples) in item.items():
+            series[key.removeprefix("ts:delay:")] = [(int(ts), float(value)) for ts, value in samples]
+    return series
+
+
+# --- Rànquing de viatgers (RF-29) -------------------------------------------------
+
+async def get_top_reputations(limit: int) -> tuple[list[tuple[int, float]], int]:
+    """Els `limit` usuaris amb més reputació (ZREVRANGE ... WITHSCORES) i quants n'hi ha (ZCARD)."""
+    async with redis.pipeline(transaction=False) as pipe:
+        pipe.zrevrange("rep:ranking", 0, limit - 1, withscores=True)
+        pipe.zcard("rep:ranking")
+        top, total = await pipe.execute()
+    return [(int(member), float(score)) for member, score in top], total
+
+
+@dataclass(frozen=True)
+class UserSummary:
+    id: int
+    username: str
+    role: str
+    blocked: bool
+    reports: int      # reports que ha fet
+    evaluated: int    # reports comprovats
+    hits: int         # encerts
+
+
+_SUMMARY_SQL = """
+    SELECT u.id, u.username, u.role, u.blocked,
+           (SELECT count(*) FROM reports r WHERE r.user_id = u.id),
+           (SELECT count(*) FROM reputation_events e WHERE e.user_id = u.id),
+           (SELECT count(*) FILTER (WHERE e.delta > 0) FROM reputation_events e WHERE e.user_id = u.id)
+      FROM users u
+"""
+
+
+async def get_user_summaries(user_ids: list[int]) -> dict[int, UserSummary]:
+    if not user_ids:
+        return {}
+    async with pool.connection(timeout=3) as conn:
+        cur = await conn.execute(_SUMMARY_SQL + " WHERE u.id = ANY(%s)", (user_ids,))
+        rows = await cur.fetchall()
+    return {row[0]: UserSummary(*row) for row in rows}
+
+
+# --- Rànquing de trens (RF-40) ----------------------------------------------------
+
+@dataclass(frozen=True)
+class TripInfo:
+    route: str          # "R11"
+    departure: str      # "08:05", sortida de la primera parada
+    origin: str
+    destination: str
+
+
+async def get_trips_info(trip_ids: list[str]) -> dict[str, TripInfo]:
+    if not trip_ids:
+        return {}
+    async with pool.connection(timeout=3) as conn:
+        cur = await conn.execute(
+            """
+            SELECT t.trip_id, ro.short_name, to_char(first.departure_time, 'HH24:MI'), s1.name, s2.name
+              FROM trips t
+              JOIN routes ro ON ro.route_id = t.route_id
+              JOIN LATERAL (SELECT stop_id, departure_time FROM stop_times
+                             WHERE trip_id = t.trip_id ORDER BY stop_sequence LIMIT 1) first ON true
+              JOIN LATERAL (SELECT stop_id FROM stop_times
+                             WHERE trip_id = t.trip_id ORDER BY stop_sequence DESC LIMIT 1) last ON true
+              JOIN stations s1 ON s1.stop_id = first.stop_id
+              JOIN stations s2 ON s2.stop_id = last.stop_id
+             WHERE t.trip_id = ANY(%s)
+            """,
+            (trip_ids,),
+        )
+        rows = await cur.fetchall()
+    return {row[0]: TripInfo(*row[1:]) for row in rows}
+
+
+# --- Previsió de retard (RF-39) ---------------------------------------------------
+
+@dataclass(frozen=True)
+class LiveTrain:
+    status: str | None       # programat, en_curs, cancellat, finalitzat
+    delay_s: int | None      # retard oficial de Renfe ara mateix
+
+
+async def get_live_train(trip_id: str) -> LiveTrain:
+    status, delay_s = await redis.hmget(f"train:{trip_id}", ["status", "delay_s"])
+    return LiveTrain(status, int(delay_s) if delay_s not in (None, "") else None)
+
+
+@dataclass(frozen=True)
+class RecentReport:
+    category: str
+    observed_delay_min: int | None
+    gps_verified: bool
+    reputation: float        # reputació de qui l'ha fet
+
+
+async def get_recent_reports(trip_id: str, since_ms: int) -> list[RecentReport]:
+    """Reports d'aquest tren des de `since_ms` (Sorted Set trip:{trip_id}:reports + Hash incident:{id}).
+
+    Es deixen fora els descartats i els eliminats. La reputació de cada autor ve de rep:ranking.
+    """
+    ids = await redis.zrange(f"trip:{trip_id}:reports", since_ms, "+inf", byscore=True)
+    if not ids:
+        return []
+    async with redis.pipeline(transaction=False) as pipe:
+        for report_id in ids:
+            pipe.hmget(f"incident:{report_id}", ["category", "observed_delay_min", "gps_verified", "status", "user_id"])
+        rows = await pipe.execute()
+    rows = [row for row in rows if row[0] and row[3] not in ("descartat", "eliminat")]
+    if not rows:
+        return []
+    scores = await redis.zmscore("rep:ranking", [row[4] for row in rows])
+    return [
+        RecentReport(
+            category=category,
+            observed_delay_min=int(observed) if observed not in (None, "") else None,
+            gps_verified=gps == "1",
+            reputation=float(score) if score is not None else NEW_USER_REPUTATION,
+        )
+        for (category, observed, gps, _status, _user), score in zip(rows, scores)
+    ]
+
+
+# --- Moderació (RF-41) ------------------------------------------------------------
+
+@dataclass(frozen=True)
+class ModerationReport:
+    id: int
+    trip_id: str
+    user_id: int
+    username: str
+    category: str
+    observed_delay_min: int | None
+    comment: str | None
+    status: str
+    created_at: datetime
+    confirmations: int
+    denials: int
+
+
+async def list_reports(limit: int, include_removed: bool = False) -> list[ModerationReport]:
+    """Els reports més nous amb el seu autor i els vots, per moderar-los."""
+    async with pool.connection(timeout=3) as conn:
+        cur = await conn.execute(
+            """
+            SELECT r.id, r.trip_id, u.id, u.username, r.category, r.observed_delay_min, r.comment,
+                   r.status, r.created_at,
+                   count(v.*) FILTER (WHERE v.vote = 1),
+                   count(v.*) FILTER (WHERE v.vote = -1)
+              FROM reports r
+              JOIN users u ON u.id = r.user_id
+              LEFT JOIN report_votes v ON v.report_id = r.id
+             WHERE %(all)s OR r.status <> 'eliminat'
+             GROUP BY r.id, u.id
+             ORDER BY r.created_at DESC
+             LIMIT %(limit)s
+            """,
+            {"all": include_removed, "limit": limit},
+        )
+        rows = await cur.fetchall()
+    return [ModerationReport(*row) for row in rows]
+
+
+async def remove_report(report_id: int) -> str | None:
+    """Marca el report com a eliminat (PostgreSQL i Redis). Retorna el trip_id, o None si no existeix.
+
+    No s'esborra la fila: així queda constància de què s'ha moderat.
+    """
+    async with pool.connection(timeout=3) as conn:
+        cur = await conn.execute(
+            "UPDATE reports SET status = 'eliminat' WHERE id = %s RETURNING trip_id", (report_id,)
+        )
+        row = await cur.fetchone()
+    if row is None:
+        return None
+    trip_id = row[0]
+    key = f"incident:{report_id}"
+    if await redis.exists(key):  # si ja ha caducat de Redis, no es torna a crear
+        await redis.hset(key, "status", "eliminat")
+    await redis.zrem("rep:pending", str(report_id))  # el worker de reputació ja no l'ha de comprovar
+    confirmations, denials = await redis.hmget(key, ["confirmations", "denials"])
+    await redis.publish(
+        f"trip:{trip_id}",
+        json.dumps({
+            "type": "vots",
+            "report_id": report_id,
+            "confirmations": int(confirmations or 0),
+            "denials": int(denials or 0),
+            "status": "eliminat",
+        }),
+    )
+    return trip_id
+
+
+async def search_users(query: str, limit: int) -> list[UserSummary]:
+    async with pool.connection(timeout=3) as conn:
+        cur = await conn.execute(
+            _SUMMARY_SQL + " WHERE u.username ILIKE %s ORDER BY lower(u.username) LIMIT %s",
+            (f"%{query}%", limit),
+        )
+        rows = await cur.fetchall()
+    return [UserSummary(*row) for row in rows]
+
+
+async def set_blocked(user_id: int, blocked: bool) -> UserRow | None:
+    async with pool.connection(timeout=3) as conn:
+        cur = await conn.execute(
+            f"UPDATE users SET blocked = %s WHERE id = %s RETURNING {_USER_COLUMNS}", (blocked, user_id)
+        )
+        row = await cur.fetchone()
+    return UserRow(*row) if row else None
+
+
+async def remove_from_ranking(user_id: int) -> None:
+    await redis.zrem("rep:ranking", str(user_id))
