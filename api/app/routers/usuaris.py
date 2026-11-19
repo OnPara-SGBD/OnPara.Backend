@@ -1,7 +1,7 @@
 """Bloc 4 · Usuaris, reputació i històric: endpoints de l'API.
 
-Fets: POST /auth/register, POST /auth/login i GET /auth/me.
-Previstos: GET /trains/{trip_id}/stats i el perfil.
+Fets: POST /auth/register, POST /auth/login, GET /auth/me i GET /profile.
+Previstos: GET /trains/{trip_id}/stats.
 Cada endpoint crida el servei del bloc (app/services/usuaris.py).
 """
 
@@ -11,7 +11,16 @@ from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.auth import CurrentUser, logged_in_user
 from app.repositories.usuaris_repo import UsernameTaken, UserRow
-from app.schemas.usuaris import LoginIn, RegisterIn, SessionOut, UserOut
+from app.schemas.usuaris import (
+    LoginIn,
+    MovementOut,
+    ProfileOut,
+    RegisterIn,
+    ReputationOut,
+    SessionOut,
+    StatsOut,
+    UserOut,
+)
 from app.services import usuaris as service
 
 router = APIRouter(tags=["Bloc 4 · Usuaris, reputació i històric"])
@@ -53,3 +62,20 @@ async def login(body: LoginIn) -> SessionOut:
 @router.get("/auth/me", summary="Qui ha iniciat la sessió")
 async def me(user: Annotated[CurrentUser, Depends(logged_in_user)]) -> UserOut:
     return UserOut(id=user.id, username=user.username, role=user.role)
+
+
+@router.get("/profile", summary="El meu perfil: reputació, estadístiques i darrers moviments (RF-23, RF-28)")
+async def profile(user: Annotated[CurrentUser, Depends(logged_in_user)]) -> ProfileOut:
+    stats, reputation, movements = await service.get_profile(user.id)
+    return ProfileOut(
+        user=UserOut(id=user.id, username=user.username, role=user.role),
+        main_route=stats.main_route,
+        reputation=ReputationOut(
+            value=reputation,
+            hits=stats.hits,
+            evaluated=stats.evaluated,
+            trusted=service.is_trusted(reputation, stats.evaluated),
+        ),
+        stats=StatsOut(reports=stats.reports, hits=stats.hits, gps_verified=stats.gps_verified),
+        movements=[MovementOut(**vars(m)) for m in movements],
+    )

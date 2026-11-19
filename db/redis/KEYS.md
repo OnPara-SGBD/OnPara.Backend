@@ -101,7 +101,7 @@ Comptador de reports en els darrers 10 minuts: `INCR` i, si val 1, `EXPIRE ... 6
 
 ### `rep:ranking` · Sorted Set
 
-Membre `user_id`, puntuació = reputació actual entre 0 i 1. Un usuari nou val 0,5 (RF-23).
+Membre `user_id`, puntuació = reputació actual entre 0 i 1. Un usuari nou val 0,5 (RF-23). És una còpia ràpida: la història completa és a la taula `reputation_events` de PostgreSQL, i si aquí falta un usuari o hi ha un valor fora de 0–1, `GET /profile` el recalcula i el corregeix.
 
 ### `ingest:heartbeat` · String
 

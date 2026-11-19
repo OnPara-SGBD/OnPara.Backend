@@ -70,7 +70,7 @@ Perquè cada bloc pugui treballar sense esperar els altres, hi ha un script que 
 docker compose exec api python scripts/seed_demo.py
 ```
 
-Crea una línia R11 de Girona a Barcelona-Sants amb 6 trens (el `demo-R11-0805` porta 7 minuts de retard i el `demo-R11-0905` està cancel·lat), 5 usuaris (`demo`, `jordi`, `marta`, `pau` i `admin`, tots amb la contrasenya `onpara123`), trajectes a la cartera de `demo`, check-ins i reports. Totes les dades porten el prefix `demo-`.
+Crea una línia R11 de Girona a Barcelona-Sants amb 6 trens (el `demo-R11-0805` porta 7 minuts de retard i el `demo-R11-0905` està cancel·lat), 5 usuaris (`demo`, `jordi`, `marta`, `pau` i `admin`, tots amb la contrasenya `onpara123`), trajectes a la cartera de `demo`, check-ins, reports i un historial de reputació (`demo` té 48 reports comprovats, 40 encerts i reputació 0,82, com al disseny). Totes les dades porten el prefix `demo-`.
 
 - Es pot executar tants cops com vulguis: esborra les dades de prova anteriors i les torna a crear.
 - L'estat en directe dels trens caduca al cap de 2 hores, com el real. Si desapareix, torna-la a executar.
@@ -80,6 +80,7 @@ Crea una línia R11 de Girona a Barcelona-Sants amb 6 trens (el `demo-R11-0805` 
 
 - `POST /auth/register` crea un compte i `POST /auth/login` hi entra. Tots dos tornen un token que l'app envia a cada petició (`Authorization: Bearer <token>`). Les contrasenyes es guarden xifrades amb Argon2 i cada usuari nou comença amb reputació 0,5 a `rep:ranking`.
 - Als endpoints, `Depends(current_user)` dona l'usuari de la sessió (vegeu `api/app/auth.py`).
+- `GET /profile` dona el perfil de qui ha iniciat la sessió: la reputació (de `rep:ranking`), les estadístiques i els darrers moviments (de PostgreSQL). Si a `rep:ranking` falta l'usuari o hi ha un valor fora de 0–1, es recalcula amb la fórmula (encerts + 1) / (reports comprovats + 2) a partir de `reputation_events` i es corregeix Redis.
 - Mentre `AUTH_DEMO_FALLBACK` sigui `true` (per defecte), una petició **sense** token es tracta com si la fes l'usuari `demo`, perquè es puguin provar els endpoints sense fer login. A la demo s'ha de posar a `false` al `.env`.
 
 ## Mirar les bases de dades

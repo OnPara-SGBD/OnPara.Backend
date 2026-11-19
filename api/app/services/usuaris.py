@@ -92,3 +92,33 @@ async def user_from_token(token: str) -> UserRow:
     if user.blocked:
         raise BlockedUser
     return user
+
+
+# --- Reputació i perfil (RF-23, RF-27, RF-28) ------------------------------------
+
+# Etiqueta "Viatger fiable": proposta del bloc 4, es pot ajustar
+TRUSTED_MIN_REPUTATION = 0.75
+TRUSTED_MIN_EVALUATED = 10
+
+
+def reputation_formula(hits: int, evaluated: int) -> float:
+    """RF-23: (encerts + 1) / (reports comprovats + 2). Un usuari nou val 0,5."""
+    return round((hits + 1) / (evaluated + 2), 4)
+
+
+def is_trusted(reputation: float, evaluated: int) -> bool:
+    """Viatger fiable: bona reputació i prou reports comprovats perquè no sigui casualitat."""
+    return reputation >= TRUSTED_MIN_REPUTATION and evaluated >= TRUSTED_MIN_EVALUATED
+
+
+async def get_profile(user_id: int) -> tuple[usuaris_repo.ProfileStats, float, list[usuaris_repo.Movement]]:
+    """Estadístiques (PostgreSQL), reputació (Redis) i darrers moviments (PostgreSQL)."""
+    stats = await usuaris_repo.get_profile_stats(user_id)
+    reputation = await usuaris_repo.get_reputation(user_id)
+    if reputation is None or not 0 <= reputation <= 1:
+        # rep:ranking no té l'usuari, o hi ha un valor impossible (la reputació va de 0 a 1):
+        # PostgreSQL és la font de veritat, així que es recalcula des de l'historial i es corregeix Redis
+        reputation = reputation_formula(stats.hits, stats.evaluated)
+        await usuaris_repo.set_reputation(user_id, reputation)
+    movements = await usuaris_repo.get_movements(user_id)
+    return stats, reputation, movements

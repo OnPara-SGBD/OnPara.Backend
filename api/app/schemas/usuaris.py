@@ -1,5 +1,6 @@
 """Bloc 4: dades que entren i surten dels endpoints d'usuaris."""
 
+from datetime import date
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -27,3 +28,32 @@ class SessionOut(BaseModel):
     access_token: str
     token_type: Literal["bearer"] = "bearer"
     user: UserOut
+
+
+class ReputationOut(BaseModel):
+    value: float = Field(ge=0, le=1, examples=[0.82])
+    hits: int = Field(description="Reports comprovats que eren certs")
+    evaluated: int = Field(description="Reports ja comprovats")
+    trusted: bool = Field(description='Etiqueta "Viatger fiable" (RF-27)')
+
+
+class StatsOut(BaseModel):
+    reports: int
+    hits: int
+    gps_verified: int
+
+
+class MovementOut(BaseModel):
+    delta: int = Field(examples=[1])
+    reason: str = Field(examples=["Renfe ha confirmat el teu retard"])
+    day: date
+    route: str | None = Field(examples=["R11"])
+    departure: str | None = Field(examples=["08:05"])
+
+
+class ProfileOut(BaseModel):
+    user: UserOut
+    main_route: str | None = Field(description="Línia on viatja més", examples=["R11"])
+    reputation: ReputationOut
+    stats: StatsOut
+    movements: list[MovementOut]

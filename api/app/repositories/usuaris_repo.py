@@ -4,6 +4,7 @@ Claus de Redis del bloc: rep:ranking i les Time Series de retards (vegeu db/redi
 """
 
 from dataclasses import dataclass
+from datetime import date
 
 from psycopg import errors
 
@@ -71,3 +72,81 @@ async def update_password_hash(user_id: int, password_hash: str) -> None:
 async def init_reputation(user_id: int) -> None:
     # NX: només si encara no hi és, per no trepitjar una reputació que ja existeixi
     await redis.zadd("rep:ranking", {str(user_id): NEW_USER_REPUTATION}, nx=True)
+
+
+async def get_reputation(user_id: int) -> float | None:
+    score = await redis.zscore("rep:ranking", str(user_id))
+    return float(score) if score is not None else None
+
+
+async def set_reputation(user_id: int, reputation: float) -> None:
+    await redis.zadd("rep:ranking", {str(user_id): reputation})
+
+
+# --- PostgreSQL: dades del perfil (RF-23, RF-28) ----------------------------------
+
+@dataclass(frozen=True)
+class ProfileStats:
+    reports: int       # reports que ha fet
+    gps_verified: int  # dels quals, fets des del tren (GPS)
+    evaluated: int     # reports ja comprovats (un moviment de reputació per report)
+    hits: int          # comprovats que eren certs
+    main_route: str | None  # línia on viatja més (cartera + reports)
+
+
+async def get_profile_stats(user_id: int) -> ProfileStats:
+    async with pool.connection(timeout=3) as conn:
+        cur = await conn.execute(
+            """
+            SELECT
+                (SELECT count(*) FROM reports WHERE user_id = %(u)s),
+                (SELECT count(*) FILTER (WHERE gps_verified) FROM reports WHERE user_id = %(u)s),
+                (SELECT count(*) FROM reputation_events WHERE user_id = %(u)s),
+                (SELECT count(*) FILTER (WHERE delta > 0) FROM reputation_events WHERE user_id = %(u)s),
+                (SELECT ro.short_name
+                   FROM (SELECT trip_id FROM tickets WHERE user_id = %(u)s
+                         UNION ALL
+                         SELECT trip_id FROM reports WHERE user_id = %(u)s) AS v
+                   JOIN trips t ON t.trip_id = v.trip_id
+                   JOIN routes ro ON ro.route_id = t.route_id
+                  GROUP BY ro.short_name
+                  ORDER BY count(*) DESC, ro.short_name
+                  LIMIT 1)
+            """,
+            {"u": user_id},
+        )
+        row = await cur.fetchone()
+    return ProfileStats(*row)
+
+
+@dataclass(frozen=True)
+class Movement:
+    delta: int
+    reason: str
+    day: date                 # dia del tren (o del moviment, si no va lligat a cap report)
+    route: str | None         # "R11"
+    departure: str | None     # "08:05": hora de sortida del tren
+
+
+async def get_movements(user_id: int, limit: int = 5) -> list[Movement]:
+    async with pool.connection(timeout=3) as conn:
+        cur = await conn.execute(
+            """
+            SELECT e.delta,
+                   e.reason,
+                   COALESCE(r.service_date, (e.created_at AT TIME ZONE 'Europe/Madrid')::date),
+                   ro.short_name,
+                   to_char(st.departure_time, 'HH24:MI')
+              FROM reputation_events e
+              LEFT JOIN reports r     ON r.id = e.report_id
+              LEFT JOIN trips t       ON t.trip_id = r.trip_id
+              LEFT JOIN routes ro     ON ro.route_id = t.route_id
+              LEFT JOIN stop_times st ON st.trip_id = t.trip_id AND st.stop_sequence = 1
+             WHERE e.user_id = %s
+             ORDER BY e.created_at DESC
+             LIMIT %s
+            """,
+            (user_id, limit),
+        )
+        rows = await cur.fetchall()
+    return [Movement(*row) for row in rows]

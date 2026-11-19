@@ -16,8 +16,9 @@ Usuaris (contrasenya de tots: onpara123): demo, jordi, marta, pau i admin.
 
 import json
 import os
+import random
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import psycopg
@@ -29,7 +30,21 @@ REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 
 PASSWORD = "onpara123"
 USERS = [("demo", "viatger"), ("jordi", "viatger"), ("marta", "viatger"), ("pau", "viatger"), ("admin", "admin")]
-REPUTATION = {"demo": 0.82, "jordi": 0.91, "marta": 0.64, "pau": 0.5, "admin": 0.5}
+
+# Historial de reputació (bloc 4): reports antics ja comprovats, cadascun amb el seu
+# moviment de punts. "demo" queda com al disseny: 48 reports, 40 encerts, 31 GPS -> 0,82.
+HISTORY = {  # usuari: (reports comprovats, encerts, fets amb GPS verificat)
+    "demo": (48, 40, 31),
+    "jordi": (20, 19, 15),
+    "marta": (12, 8, 6),
+}
+KINDS = [  # (categoria, motiu si era cert, motiu si no ho era)
+    ("retard", "Renfe ha confirmat el teu retard", "Renfe no va registrar el retard que vas dir"),
+    ("ple", "4 viatgers han confirmat «Ple»", "Ningú ha confirmat «Ple»"),
+    ("puntual", "Renfe ha confirmat que anava puntual", "Vas dir puntual i anava +11 min"),
+    ("aturat", "3 viatgers han confirmat «Aturat»", "Ningú ha confirmat «Aturat»"),
+    ("sense_clima", "2 viatgers han confirmat «Sense clima»", "Ningú ha confirmat «Sense clima»"),
+]
 
 # Estacions en ordre Girona -> Barcelona-Sants, amb coordenades aproximades
 # i els minuts des de Girona (com al disseny: surt 08:05 i arriba 09:24).
@@ -80,6 +95,48 @@ def clean(pg: psycopg.Connection, r: redis.Redis) -> None:
     r.zrem("trains:geo", *[trip_id(t) for t in TO_BCN + TO_GIRONA])
     if user_ids:
         r.zrem("rep:ranking", *[str(uid) for uid in user_ids])
+
+
+
+def add_reputation_history(cur: psycopg.Cursor, user_id: dict[str, int], today: date) -> dict[str, float]:
+    """Crea els reports antics de HISTORY amb el seu moviment de reputació. Retorna la reputació de cadascú."""
+    rng = random.Random(42)  # sempre les mateixes dades
+    madrid = ZoneInfo("Europe/Madrid")
+    trips = [trip_id(t) for t in TO_BCN + TO_GIRONA]
+    reputation: dict[str, float] = {}
+    for username, (total, hits, gps) in HISTORY.items():
+        # (dies enrere, tren, tipus, era cert, minuts després de la sortida)
+        designed = []
+        if username == "demo":  # els 3 últims moviments, com al disseny
+            last_tuesday = (today.weekday() - 1) % 7 or 7
+            designed = [(0, "demo-R11-0805", 1, True, 10), (0, "demo-R11-0805", 0, True, 20),
+                        (last_tuesday, "demo-R11-1835", 2, False, 15)]
+        hits_left = hits - sum(1 for d in designed if d[3])
+        misses_left = total - hits - sum(1 for d in designed if not d[3])
+        outcomes = [True] * hits_left + [False] * misses_left
+        rng.shuffle(outcomes)
+        items = [(8 + i, rng.choice(trips), rng.randrange(len(KINDS)), ok, 10) for i, ok in enumerate(outcomes)]
+        items = sorted(items, key=lambda item: -item[0]) + designed  # del més antic al més nou
+        gps_flags = [i < gps for i in range(len(items))]
+        rng.shuffle(gps_flags)
+        for (days_ago, tid, kind, ok, minutes), gps_ok in zip(items, gps_flags):
+            category, reason_ok, reason_ko = KINDS[kind]
+            service_date = today - timedelta(days=days_ago)
+            hh, mm = int(tid[-4:-2]), int(tid[-2:])
+            created = datetime.combine(service_date, time(hh, mm), madrid) + timedelta(minutes=minutes)
+            cur.execute(
+                "INSERT INTO reports (user_id, trip_id, service_date, category, observed_delay_min, "
+                "gps_verified, status, created_at, expires_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+                (user_id[username], tid, service_date, category, rng.randint(5, 15) if category == "retard" else None,
+                 gps_ok, "fiable" if ok else "descartat", created, created + timedelta(hours=6)),
+            )
+            cur.execute(
+                "INSERT INTO reputation_events (user_id, report_id, delta, reason, created_at) VALUES (%s, %s, %s, %s, %s)",
+                (user_id[username], cur.fetchone()[0], 1 if ok else -1, reason_ok if ok else reason_ko,
+                 created + timedelta(minutes=30)),
+            )
+        reputation[username] = round((hits + 1) / (total + 2), 4)  # RF-23
+    return reputation
 
 
 def seed(pg: psycopg.Connection, r: redis.Redis) -> None:
@@ -167,15 +224,8 @@ def seed(pg: psycopg.Connection, r: redis.Redis) -> None:
             )
             incidents.append((rid, alias, category, delay, comment, status, created, len(voters)))
 
-        # --- Moviments de reputació (bloc 4) ---------------------------------
-        cur.executemany(
-            "INSERT INTO reputation_events (user_id, delta, reason, created_at) VALUES (%s, %s, %s, %s)",
-            [
-                (user_id["demo"], 1, "Renfe ha confirmat el teu retard", now - timedelta(hours=2)),
-                (user_id["demo"], 1, "4 viatgers han confirmat «Ple»", now - timedelta(hours=1)),
-                (user_id["demo"], -1, "Vas dir puntual i anava +11 min", now - timedelta(days=2)),
-            ],
-        )
+        # --- Historial de reputació (bloc 4) ---------------------------------
+        reputation = add_reputation_history(cur, user_id, today)
     pg.commit()
 
     # --- Redis: estat en directe (bloc 1) ------------------------------------
@@ -239,7 +289,7 @@ def seed(pg: psycopg.Connection, r: redis.Redis) -> None:
     pipe.expire("trip:demo-R11-0805:riders", REPORT_TTL)
 
     # --- Redis: reputació (bloc 4) -------------------------------------------
-    pipe.zadd("rep:ranking", {str(user_id[u]): rep for u, rep in REPUTATION.items()})
+    pipe.zadd("rep:ranking", {str(user_id[u]): reputation.get(u, 0.5) for u, _ in USERS})
 
     # --- Redis: dos events d'exemple al feed (bloc 1) ------------------------
     pipe.xadd("stream:feed", {"type": "trip_update", "trip_id": "demo-R11-0805", "route": "R11", "delay_s": 420,
@@ -257,6 +307,7 @@ def seed(pg: psycopg.Connection, r: redis.Redis) -> None:
     print(f"  {len(STATIONS)} estacions, {len(TO_BCN) + len(TO_GIRONA)} trens de la R11 (demo-R11-0805 porta +7 min)")
     print(f"  {len(USERS)} usuaris (contrasenya: {PASSWORD}): {', '.join(u for u, _ in USERS)}")
     print("  3 trajectes a la cartera de 'demo', 3 check-ins i 2 reports al tren demo-R11-0805")
+    print(f"  Reputació: demo {reputation['demo']:.2f} (48 reports, 40 encerts), jordi {reputation['jordi']:.2f}, marta {reputation['marta']:.2f}")
     print(f"  Estat en directe a Redis durant {LIVE_TTL // 3600} h")
 
 

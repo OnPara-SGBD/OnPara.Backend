@@ -102,3 +102,71 @@ def test_current_user_requires_token_when_fallback_is_off(fake_users, monkeypatc
     with pytest.raises(HTTPException) as error:
         asyncio.run(auth.current_user(None))
     assert error.value.status_code == 401
+
+
+# --- Perfil i reputació ----------------------------------------------------------
+
+def test_reputation_formula():
+    assert service.reputation_formula(0, 0) == 0.5    # usuari nou
+    assert service.reputation_formula(40, 48) == 0.82  # el del disseny
+    assert service.reputation_formula(0, 10) < 0.1
+
+
+def test_trusted_needs_good_reputation_and_enough_reports():
+    assert service.is_trusted(0.82, 48)
+    assert not service.is_trusted(0.82, 3)   # bona però amb molt pocs reports
+    assert not service.is_trusted(0.6, 48)
+
+
+def _fake_profile(monkeypatch, redis_value):
+    from datetime import date
+
+    from app.repositories import usuaris_repo
+
+    saved = {}
+
+    async def stats(user_id):
+        return usuaris_repo.ProfileStats(reports=48, gps_verified=31, evaluated=48, hits=40, main_route="R11")
+
+    async def get_rep(user_id):
+        return redis_value
+
+    async def set_rep(user_id, value):
+        saved["value"] = value
+
+    async def movements(user_id, limit=5):
+        return [usuaris_repo.Movement(1, "Renfe ha confirmat el teu retard", date(2026, 11, 19), "R11", "08:05")]
+
+    monkeypatch.setattr(usuaris_repo, "get_profile_stats", stats)
+    monkeypatch.setattr(usuaris_repo, "get_reputation", get_rep)
+    monkeypatch.setattr(usuaris_repo, "set_reputation", set_rep)
+    monkeypatch.setattr(usuaris_repo, "get_movements", movements)
+    return saved
+
+
+def _login_demo(client, fake_users):
+    fake_users.add("demo", service.hash_password("onpara123"))
+    token = client.post("/auth/login", json={"username": "demo", "password": "onpara123"}).json()["access_token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_profile_reads_reputation_from_redis(client, fake_users, monkeypatch):
+    saved = _fake_profile(monkeypatch, redis_value=0.9)
+    body = client.get("/profile", headers=_login_demo(client, fake_users)).json()
+    assert body["reputation"] == {"value": 0.9, "hits": 40, "evaluated": 48, "trusted": True}
+    assert body["stats"] == {"reports": 48, "hits": 40, "gps_verified": 31}
+    assert body["main_route"] == "R11"
+    assert body["movements"][0]["departure"] == "08:05"
+    assert saved == {}  # el valor de Redis era vàlid: no es toca
+
+
+@pytest.mark.parametrize("bad_value", [None, 9.0, -1.0])
+def test_profile_repairs_missing_or_impossible_reputation(client, fake_users, monkeypatch, bad_value):
+    saved = _fake_profile(monkeypatch, redis_value=bad_value)
+    body = client.get("/profile", headers=_login_demo(client, fake_users)).json()
+    assert body["reputation"]["value"] == 0.82  # recalculada des de PostgreSQL
+    assert saved == {"value": 0.82}             # i corregida a Redis
+
+
+def test_profile_needs_a_session(client, fake_users):
+    assert client.get("/profile").status_code == 401
