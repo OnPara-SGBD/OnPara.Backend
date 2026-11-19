@@ -75,7 +75,11 @@ Crea una línia R11 de Girona a Barcelona-Sants amb 6 trens (el `demo-R11-0805` 
 - L'estat en directe dels trens caduca al cap de 2 hores, com el real. Si desapareix, torna-la a executar.
 - Per esborrar-les: `docker compose exec api python scripts/seed_demo.py --esborrar`.
 
-Mentre el bloc 4 no faci el login, l'API considera que totes les peticions les fa l'usuari `demo` (vegeu `api/app/auth.py`).
+## Usuaris i sessió (bloc 4)
+
+- `POST /auth/register` crea un compte i `POST /auth/login` hi entra. Tots dos tornen un token que l'app envia a cada petició (`Authorization: Bearer <token>`). Les contrasenyes es guarden xifrades amb Argon2 i cada usuari nou comença amb reputació 0,5 a `rep:ranking`.
+- Als endpoints, `Depends(current_user)` dona l'usuari de la sessió (vegeu `api/app/auth.py`).
+- Mentre `AUTH_DEMO_FALLBACK` sigui `true` (per defecte), una petició **sense** token es tracta com si la fes l'usuari `demo`, perquè es puguin provar els endpoints sense fer login. A la demo s'ha de posar a `false` al `.env`.
 
 ## Mirar les bases de dades
 

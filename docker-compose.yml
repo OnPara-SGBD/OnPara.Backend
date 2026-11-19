@@ -50,7 +50,9 @@ services:
       REDIS_URL: redis://redis:6379/0
       DATABASE_URL: postgresql://${POSTGRES_USER:-onpara}:${POSTGRES_PASSWORD:-onpara}@postgres:5432/${POSTGRES_DB:-onpara}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
-      JWT_SECRET: ${JWT_SECRET:-canvia-aquest-secret}
+      JWT_SECRET: ${JWT_SECRET:-canvia-aquest-secret-de-desenvolupament-onpara}
+      # Sense sessió, l'API fa servir l'usuari "demo" (desenvolupament). A la demo: false
+      AUTH_DEMO_FALLBACK: ${AUTH_DEMO_FALLBACK:-true}
       # A Windows, perquè --reload detecti els canvis dels fitxers
       WATCHFILES_FORCE_POLLING: "true"
     ports:
