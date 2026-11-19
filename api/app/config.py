@@ -7,7 +7,12 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     database_url: str = "postgresql://onpara:onpara@localhost:5432/onpara"
     cors_origins: str = "http://localhost:5173"  # orígens separats per comes
-    jwt_secret: str = "canvia-aquest-secret"
+    jwt_secret: str = "canvia-aquest-secret-de-desenvolupament-onpara"
+    jwt_expire_days: int = 7  # quants dies dura la sessió abans d'haver de tornar a entrar
+    # En desenvolupament, una petició sense sessió es tracta com si la fes l'usuari "demo",
+    # perquè els altres blocs puguin provar els seus endpoints sense fer login.
+    # A la demo s'ha de posar a false (AUTH_DEMO_FALLBACK=false al .env).
+    auth_demo_fallback: bool = True
 
     @property
     def cors_origin_list(self) -> list[str]:

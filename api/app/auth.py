@@ -1,8 +1,7 @@
-"""Qui fa la petició: la dependència current_user.
+"""Qui fa la petició: les dependències current_user i logged_in_user.
 
-PROVISIONAL (bloc 0). Mentre el bloc 4 no faci el login, tothom és l'usuari de
-prova "demo" que crea scripts/seed_demo.py. Així els endpoints que necessiten
-sessió (cartera, reports, check-in...) ja es poden programar i provar.
+L'app envia el token de sessió a cada petició a la capçalera
+"Authorization: Bearer <token>" (el token el dona POST /auth/login o /auth/register).
 
 Com es fa servir en un endpoint:
 
@@ -14,17 +13,27 @@ Com es fa servir en un endpoint:
     async def add_ticket(user: Annotated[CurrentUser, Depends(current_user)]):
         ...  # user.id, user.username, user.role
 
-Bloc 4: substitueix el cos de current_user per la validació del token JWT, però
-mantén el nom i el que retorna (CurrentUser). Així ningú més haurà de canviar res.
+- current_user: l'usuari de la sessió. Mentre AUTH_DEMO_FALLBACK sigui true
+  (desenvolupament), una petició sense token es tracta com si la fes l'usuari
+  "demo" de scripts/seed_demo.py, perquè es puguin provar els endpoints sense login.
+- logged_in_user: igual, però sense reserva: sense token, error 401. És el que fa
+  servir GET /auth/me per saber si de debò hi ha sessió.
 """
 
 from dataclasses import dataclass
+from typing import Annotated
 
-from fastapi import HTTPException, status
+from fastapi import Depends, HTTPException, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from app.repositories.pg_repo import pool
+from app.config import settings
+from app.repositories import usuaris_repo
+from app.services import usuaris as usuaris_service
 
 DEMO_USERNAME = "demo"
+
+_bearer = HTTPBearer(auto_error=False)
+Bearer = Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)]
 
 
 @dataclass(frozen=True)
@@ -34,16 +43,34 @@ class CurrentUser:
     role: str  # 'viatger' o 'admin'
 
 
-async def current_user() -> CurrentUser:
-    async with pool.connection(timeout=3) as conn:
-        cur = await conn.execute(
-            "SELECT id, username, role FROM users WHERE lower(username) = %s",
-            (DEMO_USERNAME,),
+def _unauthorized(detail: str) -> HTTPException:
+    return HTTPException(status.HTTP_401_UNAUTHORIZED, detail, headers={"WWW-Authenticate": "Bearer"})
+
+
+async def _from_token(credentials: HTTPAuthorizationCredentials) -> CurrentUser:
+    try:
+        user = await usuaris_service.user_from_token(credentials.credentials)
+    except usuaris_service.InvalidToken:
+        raise _unauthorized("La sessió no és vàlida o ha caducat. Torna a entrar.") from None
+    except usuaris_service.BlockedUser:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Aquest compte està bloquejat.") from None
+    return CurrentUser(id=user.id, username=user.username, role=user.role)
+
+
+async def logged_in_user(credentials: Bearer) -> CurrentUser:
+    if credentials is None:
+        raise _unauthorized("Cal iniciar sessió.")
+    return await _from_token(credentials)
+
+
+async def current_user(credentials: Bearer) -> CurrentUser:
+    if credentials is not None:
+        return await _from_token(credentials)
+    if not settings.auth_demo_fallback:
+        raise _unauthorized("Cal iniciar sessió.")
+    demo = await usuaris_repo.get_user_by_username(DEMO_USERNAME)
+    if demo is None:
+        raise _unauthorized(
+            "No hi ha sessió ni usuari de prova. Executa: docker compose exec api python scripts/seed_demo.py"
         )
-        row = await cur.fetchone()
-    if row is None:
-        raise HTTPException(
-            status.HTTP_401_UNAUTHORIZED,
-            "No hi ha l'usuari de prova. Executa: docker compose exec api python scripts/seed_demo.py",
-        )
-    return CurrentUser(id=row[0], username=row[1], role=row[2])
+    return CurrentUser(id=demo.id, username=demo.username, role=demo.role)

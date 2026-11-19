@@ -50,7 +50,9 @@ services:
       REDIS_URL: redis://redis:6379/0
       DATABASE_URL: postgresql://${POSTGRES_USER:-onpara}:${POSTGRES_PASSWORD:-onpara}@postgres:5432/${POSTGRES_DB:-onpara}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
-      JWT_SECRET: ${JWT_SECRET:-canvia-aquest-secret}
+      JWT_SECRET: ${JWT_SECRET:-canvia-aquest-secret-de-desenvolupament-onpara}
+      # Sense sessió, l'API fa servir l'usuari "demo" (desenvolupament). A la demo: false
+      AUTH_DEMO_FALLBACK: ${AUTH_DEMO_FALLBACK:-true}
       # A Windows, perquè --reload detecti els canvis dels fitxers
       WATCHFILES_FORCE_POLLING: "true"
     ports:
@@ -94,7 +96,26 @@ services:
     depends_on:
       - redis
 
+  # pgAdmin: per veure les taules de PostgreSQL des del navegador (http://localhost:5050)
+  # El primer cop que obris el servidor OnPara et demanarà la contrasenya: onpara
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    ports:
+      - "5050:80"
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@onpara.dev
+      PGADMIN_DEFAULT_PASSWORD: onpara
+      PGADMIN_CONFIG_SERVER_MODE: "False"                # sense pantalla d'inici de sessió
+      PGADMIN_CONFIG_MASTER_PASSWORD_REQUIRED: "False"
+      PGADMIN_LISTEN_ADDRESS: 0.0.0.0                   # IPv4: funciona a qualsevol ordinador
+    volumes:
+      - ./db/pgadmin/servers.json:/pgadmin4/servers.json:ro
+      - pgadmin-data:/var/lib/pgadmin
+    depends_on:
+      - postgres
+
 volumes:
   redis-data:
   postgres-data:
   redisinsight-data:
+  pgadmin-data:
