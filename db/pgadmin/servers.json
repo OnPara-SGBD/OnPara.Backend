@@ -1,0 +1,13 @@
+{
+  "Servers": {
+    "1": {
+      "Name": "OnPara",
+      "Group": "Servers",
+      "Host": "postgres",
+      "Port": 5432,
+      "MaintenanceDB": "onpara",
+      "Username": "onpara",
+      "SSLMode": "prefer"
+    }
+  }
+}

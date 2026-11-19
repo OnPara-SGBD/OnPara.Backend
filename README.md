@@ -18,6 +18,7 @@ Aquí hi ha les bases de dades (Redis 8 i PostgreSQL 17), la ingesta de dades de
 | `api` | API en Python (FastAPI) | http://localhost:8000 |
 | `ingest` | Recol·lector del feed de Renfe i workers | (no té adreça) |
 | `redisinsight` | Per mirar què hi ha dins de Redis | http://localhost:5540 |
+| `pgadmin` | Per mirar les taules de PostgreSQL | http://localhost:5050 |
 
 ## Engegar-ho per primer cop
 
@@ -84,7 +85,8 @@ Crea una línia R11 de Girona a Barcelona-Sants amb 6 trens (el `demo-R11-0805` 
 ## Mirar les bases de dades
 
 - **Redis:** obre http://localhost:5540. El primer cop RedisInsight et demana que acceptis les seves condicions. Després hauria d'aparèixer la base **OnPara**; si no hi és, afegeix-la amb host `redis` i port `6379`.
-- **PostgreSQL:** connecta-hi amb qualsevol client (DBeaver, l'extensió de VS Code...) a `localhost:5432`, usuari `onpara`, contrasenya `onpara`, base `onpara`.
+- **PostgreSQL:** obre http://localhost:5050 (pgAdmin). A l'esquerra, obre *Servers* → *OnPara*. El primer cop et demana la contrasenya: `onpara` (marca *Save Password* perquè no te la torni a demanar). Les taules són a *Databases* → *onpara* → *Schemas* → *public* → *Tables*: clic dret sobre una taula → *View/Edit Data* → *All Rows*. Per escriure consultes SQL: menú *Tools* → *Query Tool*.
+- També t'hi pots connectar amb qualsevol altre client (DBeaver, l'extensió de VS Code...) a `localhost:5432`, usuari `onpara`, contrasenya `onpara`, base `onpara`.
 
 ## Estructura
 
