@@ -5,6 +5,9 @@
    són els que va llegir abans de caure i no va arribar a confirmar (RNF-05).
 3. Després llegeix els events nous (XREADGROUP ... >) i, per cadascun, crida handle()
    i el confirma amb XACK. Si handle() falla, no es confirma i es tornarà a provar.
+
+El client de Redis s'ha de crear amb un socket_timeout més llarg que block_ms (redis-py 8
+en posa 5 s per defecte, el mateix que el BLOCK): els workers fan servir redis_client().
 """
 
 import logging
@@ -13,6 +16,11 @@ from collections.abc import Callable
 import redis
 
 log = logging.getLogger(__name__)
+
+
+def redis_client(url: str) -> redis.Redis:
+    """Client per als workers: el XREADGROUP espera fins a 5 s, així que el socket n'ha d'aguantar més."""
+    return redis.Redis.from_url(url, decode_responses=True, socket_timeout=30)
 
 
 def consume(
@@ -35,7 +43,12 @@ def consume(
 
     last_id = "0"  # primer, els pendents
     while True:
-        response = r.xreadgroup(group, consumer, {stream: last_id}, count=count, block=block_ms)
+        try:
+            response = r.xreadgroup(group, consumer, {stream: last_id}, count=count, block=block_ms)
+        except redis.TimeoutError:
+            # Si el client té un socket_timeout més curt que el BLOCK, salta abans que Redis
+            # respongui "res de nou". No és cap error: es torna a esperar.
+            response = None
         entries = response[0][1] if response else []
         if last_id != ">" and not entries:
             last_id = ">"  # ja no queden pendents: ara els nous

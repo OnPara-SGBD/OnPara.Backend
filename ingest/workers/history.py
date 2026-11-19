@@ -19,7 +19,7 @@ import psycopg
 import redis
 
 from common.config import DATABASE_URL, REDIS_URL
-from workers._group import consume
+from workers._group import consume, redis_client
 
 log = logging.getLogger("history")
 
@@ -63,7 +63,7 @@ def save_delay(r: redis.Redis, pg: psycopg.Connection, event: dict[str, str]) ->
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
-    r = redis.Redis.from_url(REDIS_URL, decode_responses=True)
+    r = redis_client(REDIS_URL)
     pg = psycopg.connect(DATABASE_URL, autocommit=True)
     log.info("Worker d'històric en marxa: stream:feed -> ts:delay:{trip_id}")
     consume(r, "stream:feed", "history", os.getenv("HOSTNAME", "history-1"), lambda e: save_delay(r, pg, e))

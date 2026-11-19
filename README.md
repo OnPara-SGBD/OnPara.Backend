@@ -18,6 +18,7 @@ Aquí hi ha les bases de dades (Redis 8 i PostgreSQL 17), la ingesta de dades de
 | `api` | API en Python (FastAPI) | http://localhost:8000 |
 | `ingest` | Recol·lector del feed de Renfe i workers | (no té adreça) |
 | `history` | Worker del bloc 4: guarda l'històric de retards a Redis Time Series | (no té adreça) |
+| `reputation` | Worker del bloc 4: comprova els reports i actualitza la reputació | (no té adreça) |
 | `redisinsight` | Per mirar què hi ha dins de Redis | http://localhost:5540 |
 | `pgadmin` | Per mirar les taules de PostgreSQL | http://localhost:5050 |
 
@@ -55,10 +56,11 @@ docker compose exec api python scripts/seed_demo.py
 | `docker compose down -v` | Atura-ho i **esborra les dades** (torna a executar `init.sql`) |
 | `docker compose up --build` | Torna a construir les imatges (després de canviar un `requirements.txt`) |
 | `docker compose logs -f api` | Mira els logs d'un servei (`api`, `ingest`...) |
-| `docker compose restart ingest` | Reinicia la ingesta després de canviar-ne el codi (o `history` si és el worker d'històric) |
+| `docker compose restart ingest` | Reinicia la ingesta després de canviar-ne el codi (o `history` / `reputation` si és un worker del bloc 4) |
 | `docker compose exec redis redis-cli` | Obre la consola de Redis |
 | `docker compose exec postgres psql -U onpara` | Obre la consola de PostgreSQL |
 | `docker compose exec api pytest` | Executa les proves de l'API |
+| `docker compose exec reputation pytest` | Executa les proves dels workers (`ingest/tests`) |
 | `docker compose exec api python scripts/seed_demo.py` | Crea (o refà) les dades de prova |
 
 L'API es reinicia sola quan guardes un fitxer de `api/`. La ingesta no: cal `docker compose restart ingest`.
@@ -83,6 +85,11 @@ Crea una línia R11 de Girona a Barcelona-Sants amb 6 trens (el `demo-R11-0805` 
 - Als endpoints, `Depends(current_user)` dona l'usuari de la sessió (vegeu `api/app/auth.py`).
 - `GET /profile` dona el perfil de qui ha iniciat la sessió: la reputació i la posició al rànquing (de `rep:ranking`, amb `ZSCORE`, `ZREVRANK` i `ZCARD`), el nivell, les estadístiques i els darrers moviments (de PostgreSQL).
 - `GET /trains/{trip_id}/stats?weekday=3` dona la puntualitat d'un tren a partir de les Time Series `ts:delay:{trip_id}`: el retard màxim dels últims 8 dijous (o el dia que es demani), quin percentatge de dies arriba tard (5 min o més) i el resum de cada dia de la setmana. L'històric l'omple el worker `history` (`ingest/workers/history.py`), que llegeix `stream:feed` amb el consumer group `history`.
+- **Com es comprova un report** (RF-24 a RF-27): el worker `reputation` (`ingest/workers/reputation.py`) llegeix `stream:reports` amb el consumer group `reputation` i apunta cada report a la cua `rep:pending`.
+  - *Retard, puntual i cancel·lat*: 10 minuts després (`REPUTATION_VERIFY_AFTER_S`) els compara amb el que diu Renfe (`ts:delay:{trip_id}` o, si no n'hi ha, `train:{trip_id}`). Un retard és encert si Renfe en marca 5 min o més i el número s'hi acosta.
+  - *La resta* (ple, aturat, sense clima, incidència), o si Renfe no en té dades: decideixen els vots. Cada vot pesa la reputació de qui vota, i el doble si ha fet check-in al tren (RF-26). L'autor compta com un vot a favor. Amb 2 punts o més a favor (i el doble que en contra) és encert; amb 2 o més en contra, error. Si en 30 minuts (`REPUTATION_VOTES_WINDOW_S`) no hi ha prou vots, no compta.
+  - En decidir-lo: escriu una fila a `reputation_events`, posa el report a `fiable` o `descartat` (a PostgreSQL i a `incident:{id}`), recalcula la reputació de l'autor i la guarda a `rep:ranking`, i avisa l'app pel canal `trip:{trip_id}`.
+  - Per a la demo es poden escurçar els temps al `.env`, per exemple `REPUTATION_VERIFY_AFTER_S=15` i `REPUTATION_VOTES_WINDOW_S=40`, i fer `docker compose up -d reputation`.
 - **Nivells** (proposta, constants a `services/usuaris.py`): *nou* (menys de 5 reports comprovats), *poc fiable* (< 0,4), *mitjà*, *fiable* (≥ 0,75 i 10 comprovats; és l'etiqueta "Viatger fiable" de RF-27) i *molt fiable* (≥ 0,9 i 30 comprovats). El perfil també diu quants encerts seguits falten per pujar de nivell.
 - Si a `rep:ranking` falta l'usuari o hi ha un valor fora de 0–1, es recalcula amb la fórmula (encerts + 1) / (reports comprovats + 2) a partir de `reputation_events` i es corregeix Redis.
 - Mentre `AUTH_DEMO_FALLBACK` sigui `true` (per defecte), una petició **sense** token es tracta com si la fes l'usuari `demo`, perquè es puguin provar els endpoints sense fer login. A la demo s'ha de posar a `false` al `.env`.

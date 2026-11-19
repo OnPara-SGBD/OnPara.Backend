@@ -99,6 +99,26 @@ services:
       postgres:
         condition: service_healthy
 
+  # Bloc 4 · Worker de reputació: stream:reports -> comprova cada report i actualitza
+  # la reputació (RF-24 a RF-27). Després de canviar-ne el codi: docker compose restart reputation
+  reputation:
+    build: ./ingest
+    command: ["python", "-u", "-m", "workers.reputation"]
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      DATABASE_URL: postgresql://${POSTGRES_USER:-onpara}:${POSTGRES_PASSWORD:-onpara}@postgres:5432/${POSTGRES_DB:-onpara}
+      # Quan es comprova cada report (en segons). Per a la demo es poden escurçar al .env
+      REPUTATION_VERIFY_AFTER_S: ${REPUTATION_VERIFY_AFTER_S:-600}
+      REPUTATION_VOTES_WINDOW_S: ${REPUTATION_VOTES_WINDOW_S:-1800}
+    volumes:
+      - ./ingest:/code
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+
   # RedisInsight: per veure les claus i els streams de Redis des del navegador
   redisinsight:
     image: redis/redisinsight:latest
