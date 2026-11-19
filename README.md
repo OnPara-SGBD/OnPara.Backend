@@ -80,7 +80,9 @@ Crea una línia R11 de Girona a Barcelona-Sants amb 6 trens (el `demo-R11-0805` 
 
 - `POST /auth/register` crea un compte i `POST /auth/login` hi entra. Tots dos tornen un token que l'app envia a cada petició (`Authorization: Bearer <token>`). Les contrasenyes es guarden xifrades amb Argon2 i cada usuari nou comença amb reputació 0,5 a `rep:ranking`.
 - Als endpoints, `Depends(current_user)` dona l'usuari de la sessió (vegeu `api/app/auth.py`).
-- `GET /profile` dona el perfil de qui ha iniciat la sessió: la reputació (de `rep:ranking`), les estadístiques i els darrers moviments (de PostgreSQL). Si a `rep:ranking` falta l'usuari o hi ha un valor fora de 0–1, es recalcula amb la fórmula (encerts + 1) / (reports comprovats + 2) a partir de `reputation_events` i es corregeix Redis.
+- `GET /profile` dona el perfil de qui ha iniciat la sessió: la reputació i la posició al rànquing (de `rep:ranking`, amb `ZSCORE`, `ZREVRANK` i `ZCARD`), el nivell, les estadístiques i els darrers moviments (de PostgreSQL).
+- **Nivells** (proposta, constants a `services/usuaris.py`): *nou* (menys de 5 reports comprovats), *poc fiable* (< 0,4), *mitjà*, *fiable* (≥ 0,75 i 10 comprovats; és l'etiqueta "Viatger fiable" de RF-27) i *molt fiable* (≥ 0,9 i 30 comprovats). El perfil també diu quants encerts seguits falten per pujar de nivell.
+- Si a `rep:ranking` falta l'usuari o hi ha un valor fora de 0–1, es recalcula amb la fórmula (encerts + 1) / (reports comprovats + 2) a partir de `reputation_events` i es corregeix Redis.
 - Mentre `AUTH_DEMO_FALLBACK` sigui `true` (per defecte), una petició **sense** token es tracta com si la fes l'usuari `demo`, perquè es puguin provar els endpoints sense fer login. A la demo s'ha de posar a `false` al `.env`.
 
 ## Mirar les bases de dades

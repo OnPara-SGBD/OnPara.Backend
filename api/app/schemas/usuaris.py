@@ -35,6 +35,14 @@ class ReputationOut(BaseModel):
     hits: int = Field(description="Reports comprovats que eren certs")
     evaluated: int = Field(description="Reports ja comprovats")
     trusted: bool = Field(description='Etiqueta "Viatger fiable" (RF-27)')
+    level: Literal["nou", "poc_fiable", "mitja", "fiable", "molt_fiable"]
+    next_level: Literal["fiable", "molt_fiable"] | None = Field(description="Nivell següent, si n'hi ha")
+    hits_to_next: int | None = Field(description="Encerts seguits que falten per arribar al nivell següent")
+
+
+class RankOut(BaseModel):
+    position: int = Field(description="1 = el viatger amb més reputació", examples=[2])
+    total: int = Field(examples=[7])
 
 
 class StatsOut(BaseModel):
@@ -55,5 +63,6 @@ class ProfileOut(BaseModel):
     user: UserOut
     main_route: str | None = Field(description="Línia on viatja més", examples=["R11"])
     reputation: ReputationOut
+    rank: RankOut | None = Field(description="Posició al rànquing de rep:ranking (Redis)")
     stats: StatsOut
     movements: list[MovementOut]

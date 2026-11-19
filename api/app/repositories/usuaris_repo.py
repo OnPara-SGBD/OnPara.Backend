@@ -83,6 +83,15 @@ async def set_reputation(user_id: int, reputation: float) -> None:
     await redis.zadd("rep:ranking", {str(user_id): reputation})
 
 
+async def get_rank(user_id: int) -> tuple[int, int] | None:
+    """Posició de l'usuari al rànquing de reputació (1 = el millor) i total d'usuaris."""
+    async with redis.pipeline(transaction=False) as pipe:
+        pipe.zrevrank("rep:ranking", str(user_id))  # ZREVRANK: posició de més a menys reputació
+        pipe.zcard("rep:ranking")                   # ZCARD: quants n'hi ha
+        rank, total = await pipe.execute()
+    return None if rank is None else (rank + 1, total)
+
+
 # --- PostgreSQL: dades del perfil (RF-23, RF-28) ----------------------------------
 
 @dataclass(frozen=True)

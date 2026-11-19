@@ -15,6 +15,7 @@ from app.schemas.usuaris import (
     LoginIn,
     MovementOut,
     ProfileOut,
+    RankOut,
     RegisterIn,
     ReputationOut,
     SessionOut,
@@ -64,18 +65,23 @@ async def me(user: Annotated[CurrentUser, Depends(logged_in_user)]) -> UserOut:
     return UserOut(id=user.id, username=user.username, role=user.role)
 
 
-@router.get("/profile", summary="El meu perfil: reputació, estadístiques i darrers moviments (RF-23, RF-28)")
+@router.get("/profile", summary="El meu perfil: reputació, nivell, rànquing i darrers moviments (RF-23, RF-27, RF-28)")
 async def profile(user: Annotated[CurrentUser, Depends(logged_in_user)]) -> ProfileOut:
-    stats, reputation, movements = await service.get_profile(user.id)
+    p = await service.get_profile(user.id)
+    next_level, hits_to_next = p.next_level or (None, None)
     return ProfileOut(
         user=UserOut(id=user.id, username=user.username, role=user.role),
-        main_route=stats.main_route,
+        main_route=p.stats.main_route,
         reputation=ReputationOut(
-            value=reputation,
-            hits=stats.hits,
-            evaluated=stats.evaluated,
-            trusted=service.is_trusted(reputation, stats.evaluated),
+            value=p.reputation,
+            hits=p.stats.hits,
+            evaluated=p.stats.evaluated,
+            trusted=p.level in ("fiable", "molt_fiable"),
+            level=p.level,
+            next_level=next_level,
+            hits_to_next=hits_to_next,
         ),
-        stats=StatsOut(reports=stats.reports, hits=stats.hits, gps_verified=stats.gps_verified),
-        movements=[MovementOut(**vars(m)) for m in movements],
+        rank=RankOut(position=p.rank[0], total=p.rank[1]) if p.rank else None,
+        stats=StatsOut(reports=p.stats.reports, hits=p.stats.hits, gps_verified=p.stats.gps_verified),
+        movements=[MovementOut(**vars(m)) for m in p.movements],
     )

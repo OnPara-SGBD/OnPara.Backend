@@ -7,7 +7,9 @@ Sessions: en entrar, l'API retorna un token JWT signat amb JWT_SECRET. L'app
 l'envia a cada petició a la capçalera "Authorization: Bearer <token>".
 """
 
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 
 import jwt
 from argon2 import PasswordHasher
@@ -96,9 +98,17 @@ async def user_from_token(token: str) -> UserRow:
 
 # --- Reputació i perfil (RF-23, RF-27, RF-28) ------------------------------------
 
-# Etiqueta "Viatger fiable": proposta del bloc 4, es pot ajustar
-TRUSTED_MIN_REPUTATION = 0.75
+# Nivells de reputació (proposta del bloc 4, es poden ajustar). Es calculen a partir
+# del número de RF-23 i de quants reports s'han comprovat, perquè no s'arribi a un
+# nivell alt per casualitat amb 2 encerts.
+NEW_MAX_EVALUATED = 5           # amb menys reports comprovats, encara és "nou"
+LOW_MAX_REPUTATION = 0.4        # per sota, "poc fiable"
+TRUSTED_MIN_REPUTATION = 0.75   # "fiable" = etiqueta "Viatger fiable" (RF-27)
 TRUSTED_MIN_EVALUATED = 10
+TOP_MIN_REPUTATION = 0.9        # "molt fiable"
+TOP_MIN_EVALUATED = 30
+
+Level = Literal["nou", "poc_fiable", "mitja", "fiable", "molt_fiable"]
 
 
 def reputation_formula(hits: int, evaluated: int) -> float:
@@ -106,13 +116,45 @@ def reputation_formula(hits: int, evaluated: int) -> float:
     return round((hits + 1) / (evaluated + 2), 4)
 
 
+def reputation_level(reputation: float, evaluated: int) -> Level:
+    if evaluated < NEW_MAX_EVALUATED:
+        return "nou"
+    if reputation >= TOP_MIN_REPUTATION and evaluated >= TOP_MIN_EVALUATED:
+        return "molt_fiable"
+    if reputation >= TRUSTED_MIN_REPUTATION and evaluated >= TRUSTED_MIN_EVALUATED:
+        return "fiable"
+    return "poc_fiable" if reputation < LOW_MAX_REPUTATION else "mitja"
+
+
 def is_trusted(reputation: float, evaluated: int) -> bool:
-    """Viatger fiable: bona reputació i prou reports comprovats perquè no sigui casualitat."""
-    return reputation >= TRUSTED_MIN_REPUTATION and evaluated >= TRUSTED_MIN_EVALUATED
+    """Viatger fiable (RF-27): nivell "fiable" o "molt fiable"."""
+    return reputation_level(reputation, evaluated) in ("fiable", "molt_fiable")
 
 
-async def get_profile(user_id: int) -> tuple[usuaris_repo.ProfileStats, float, list[usuaris_repo.Movement]]:
-    """Estadístiques (PostgreSQL), reputació (Redis) i darrers moviments (PostgreSQL)."""
+def next_level(level: Level, hits: int, evaluated: int) -> tuple[Level, int] | None:
+    """El nivell següent ("fiable" o "molt fiable") i quants encerts seguits falten per arribar-hi."""
+    if level == "molt_fiable":
+        return None
+    target: Level = "molt_fiable" if level == "fiable" else "fiable"
+    goal = ("fiable", "molt_fiable") if target == "fiable" else ("molt_fiable",)
+    for extra in range(1, 1000):
+        if reputation_level(reputation_formula(hits + extra, evaluated + extra), evaluated + extra) in goal:
+            return target, extra
+    return None
+
+
+@dataclass(frozen=True)
+class Profile:
+    stats: usuaris_repo.ProfileStats
+    reputation: float
+    level: Level
+    next_level: tuple[Level, int] | None
+    rank: tuple[int, int] | None  # (posició, total)
+    movements: list[usuaris_repo.Movement]
+
+
+async def get_profile(user_id: int) -> Profile:
+    """Estadístiques i moviments (PostgreSQL), reputació i posició al rànquing (Redis)."""
     stats = await usuaris_repo.get_profile_stats(user_id)
     reputation = await usuaris_repo.get_reputation(user_id)
     if reputation is None or not 0 <= reputation <= 1:
@@ -120,5 +162,12 @@ async def get_profile(user_id: int) -> tuple[usuaris_repo.ProfileStats, float, l
         # PostgreSQL és la font de veritat, així que es recalcula des de l'historial i es corregeix Redis
         reputation = reputation_formula(stats.hits, stats.evaluated)
         await usuaris_repo.set_reputation(user_id, reputation)
-    movements = await usuaris_repo.get_movements(user_id)
-    return stats, reputation, movements
+    level = reputation_level(reputation, stats.evaluated)
+    return Profile(
+        stats=stats,
+        reputation=reputation,
+        level=level,
+        next_level=next_level(level, stats.hits, stats.evaluated),
+        rank=await usuaris_repo.get_rank(user_id),
+        movements=await usuaris_repo.get_movements(user_id),
+    )
