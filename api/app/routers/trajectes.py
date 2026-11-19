@@ -1,9 +1,68 @@
 """Bloc 2 · Horaris, trajectes i cartera: endpoints de l'API.
 
-Previstos: GET /stations?q=, GET /trips?from=&to= i /tickets.
+- GET    /stations?q=            cerca d'estacions tolerant a errors (RF-04)
+- GET    /trips?from=&to=        trens que fan un trajecte a partir d'ara (RF-05)
+- GET    /trips/recent           trajectes que he consultat sense guardar (RF-10)
+
 Cada endpoint crida el servei del bloc (app/services/trajectes.py).
 """
 
-from fastapi import APIRouter
+from datetime import date
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+
+from app.auth import CurrentUser, current_user
+from app.config import settings
+from app.schemas.trajectes import RecentSearchOut, StationOut, TripOptionOut
+from app.services import trajectes as service
 
 router = APIRouter(tags=["Bloc 2 · Horaris, trajectes i cartera"])
+
+UserDep = Annotated[CurrentUser, Depends(current_user)]
+_bearer = HTTPBearer(auto_error=False)
+
+
+async def optional_user(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+) -> CurrentUser | None:
+    """L'usuari, si n'hi ha; un visitant sense compte també pot buscar trens (RF-03).
+
+    Amb un token que no val sí que dona 401, perquè l'app sàpiga que ha de tornar a entrar.
+    """
+    if credentials is not None:
+        return await current_user(credentials)
+    if not settings.auth_demo_fallback:
+        return None
+    try:
+        return await current_user(None)  # usuari demo, en desenvolupament
+    except HTTPException:
+        return None
+
+
+@router.get("/stations", summary="Buscar estacions, encara que estigui mal escrit (RF-04)")
+async def search_stations(
+    q: Annotated[str, Query(min_length=1, max_length=60, description='Text escrit: "girona", "Barna Sants"...')],
+) -> list[StationOut]:
+    return await service.search_stations(q)
+
+
+@router.get("/trips/recent", summary="Trajectes que he consultat sense guardar-los (RF-10)")
+async def recent_trips(user: UserDep) -> list[RecentSearchOut]:
+    return await service.recent_searches(user.id)
+
+
+@router.get("/trips", summary="Trens que fan un trajecte a partir d'ara (RF-05)")
+async def find_trips(
+    origin: Annotated[str, Query(alias="from", min_length=1, max_length=50, description="stop_id de l'origen")],
+    destination: Annotated[str, Query(alias="to", min_length=1, max_length=50, description="stop_id de la destinació")],
+    user: Annotated[CurrentUser | None, Depends(optional_user)],
+    day: Annotated[date | None, Query(alias="date", description="Un altre dia (per defecte, avui a partir d'ara)")] = None,
+) -> list[TripOptionOut]:
+    if origin == destination:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "L'origen i la destinació són la mateixa estació.")
+    trips = await service.find_trips(origin, destination, day)
+    if user is not None:
+        await service.remember_search(user.id, origin, destination)
+    return trips

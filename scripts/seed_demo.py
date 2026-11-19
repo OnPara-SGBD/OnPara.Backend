@@ -17,7 +17,9 @@ Usuaris (contrasenya de tots: onpara123): demo, jordi, marta, pau i admin.
 import json
 import os
 import random
+import re
 import sys
+import unicodedata
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -93,6 +95,9 @@ def clean(pg: psycopg.Connection, r: redis.Redis) -> None:
     if keys:
         r.delete(*keys)
     r.zrem("trains:geo", *[trip_id(t) for t in TO_BCN + TO_GIRONA])
+    station_keys = list(r.scan_iter("station:demo-*"))
+    if station_keys:
+        r.delete(*station_keys)
     if user_ids:
         r.zrem("rep:ranking", *[str(uid) for uid in user_ids])
 
@@ -227,6 +232,17 @@ def seed(pg: psycopg.Connection, r: redis.Redis) -> None:
         # --- Historial de reputació (bloc 4) ---------------------------------
         reputation = add_reputation_history(cur, user_id, today)
     pg.commit()
+
+    # --- Redis: estacions per a la cerca (bloc 2) ----------------------------
+    # Mateix format que escriu ingest/load_gtfs.py (station:{stop_id}, vegeu KEYS.md).
+    # L'índex idx:stations el crea load_gtfs.py o, si no hi és, l'API en la primera cerca.
+    for sid, name, lat, lon, _ in STATIONS:
+        plain = unicodedata.normalize("NFKD", name)
+        plain = " ".join(re.findall(r"[a-z0-9]+", "".join(c for c in plain if not unicodedata.combining(c)).lower()))
+        if "barcelona" in plain.split():
+            plain += " barna bcn"
+        r.hset(f"station:{sid}", mapping={"stop_id": sid, "name": name, "search": plain,
+                                          "lines": "R11", "loc": f"{lon},{lat}"})
 
     # --- Redis: estat en directe (bloc 1) ------------------------------------
     updated = iso(now - timedelta(seconds=20))

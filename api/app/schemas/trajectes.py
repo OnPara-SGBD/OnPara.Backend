@@ -1,0 +1,94 @@
+"""Bloc 2: dades que entren i surten dels endpoints d'estacions, trajectes i cartera.
+
+El frontend en genera els tipus amb `npm run gen:api`.
+"""
+
+from datetime import date, datetime
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+TrainStatus = Literal["programat", "en_curs", "cancellat", "finalitzat"]
+
+
+class StationOut(BaseModel):
+    stop_id: str = Field(examples=["71801"])
+    name: str = Field(examples=["Barcelona-Sants"])
+    lines: list[str] = Field(description="Línies que hi paren", examples=[["R11", "R2"]])
+
+
+class StationRef(BaseModel):
+    stop_id: str
+    name: str
+
+
+class LiveOut(BaseModel):
+    """L'estat en directe del tren, llegit de train:{trip_id} (Redis, bloc 1)."""
+
+    status: TrainStatus | None = None
+    delay_s: int | None = Field(default=None, description="Retard oficial en segons; negatiu si va avançat")
+    next_stop_id: str | None = None
+    next_stop_name: str | None = None
+    updated_at: str | None = Field(default=None, description="Quan va arribar la dada de Renfe (ISO 8601, UTC)")
+
+
+class TripOptionOut(BaseModel):
+    """Un tren que fa el trajecte demanat (RF-05)."""
+
+    trip_id: str = Field(examples=["5122J15770R11"])
+    service_date: date
+    route: str = Field(examples=["R11"])
+    route_color: str | None = Field(default=None, description="Color oficial de la línia, sense #")
+    headsign: str | None = Field(default=None, description="Destinació final del tren")
+    departure: str = Field(description="Sortida programada de l'origen, HH:MM", examples=["08:05"])
+    arrival: str = Field(description="Arribada programada a la destinació, HH:MM", examples=["09:24"])
+    departure_at: datetime = Field(description="Sortida programada, amb data i zona horària")
+    arrival_at: datetime
+    duration_min: int
+    live: LiveOut | None = Field(default=None, description="Null si Renfe encara no en dona dades")
+
+
+class RecentSearchOut(BaseModel):
+    """Un trajecte que l'usuari ha consultat sense guardar-lo (RF-10)."""
+
+    origin: StationRef
+    destination: StationRef
+    next_trip: TripOptionOut | None = Field(description="El proper tren que fa aquest trajecte, si n'hi ha avui")
+
+
+# --- Cartera (RF-06, RF-09, RF-10) ------------------------------------------
+
+
+class TicketIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    trip_id: str = Field(min_length=1, max_length=100, examples=["demo-R11-0805"])
+    origin_stop_id: str = Field(min_length=1, max_length=50, examples=["demo-girona"])
+    destination_stop_id: str = Field(min_length=1, max_length=50, examples=["demo-sants"])
+    service_date: date | None = Field(default=None, description="Dia del viatge. Per defecte, avui")
+
+
+class TicketOut(BaseModel):
+    id: int
+    trip_id: str
+    service_date: date
+    origin: StationRef
+    destination: StationRef
+    route: str | None = Field(description="Null si el tren ja no és a l'horari de Renfe")
+    route_color: str | None = None
+    headsign: str | None = None
+    departure: str | None = Field(description="Sortida programada de l'origen, HH:MM")
+    arrival: str | None = Field(description="Arribada programada a la destinació, HH:MM")
+    departure_at: datetime | None = None
+    arrival_at: datetime | None = None
+    next_stop_scheduled: str | None = Field(
+        default=None, description="Hora programada a la propera parada del tren (HH:MM), si va en directe"
+    )
+    source: Literal["manual", "ocr"]
+    when: Literal["avui", "proper", "anterior"] = Field(
+        description="avui: el proper tren d'avui que encara no ha arribat; proper: més endavant; anterior: ja ha arribat"
+    )
+    live: LiveOut | None = None
+    final_delay_s: int | None = Field(
+        default=None, description="Retard amb què va arribar (només els anteriors), si se sap (RF-09)"
+    )

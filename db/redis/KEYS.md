@@ -24,6 +24,7 @@ Totes les claus que fa servir OnPara, qui les escriu i quins camps tenen. Això 
 | `station:{stop_id}` | Hash | Bloc 2 (`load_gtfs.py`, `seed_demo.py`) | Bloc 2 (índex `idx:stations`) | No (és una còpia de `stations`) |
 | `idx:stations` | Índex de Redis Search | Bloc 2 (`load_gtfs.py` o l'API, si no existeix) | Bloc 2 (`GET /stations`) | No |
 | `horari:versio` | String | Bloc 2 (`load_gtfs.py`) | Bloc 2 | No |
+| `user:{user_id}:searches` | Sorted Set | Bloc 2 (`GET /trips`) | Bloc 2 (`GET /trips/recent`) | 30 dies sense consultar res |
 
 ## Detall de cada clau
 
@@ -129,6 +130,10 @@ Còpia de la taula `stations` de PostgreSQL (que és la font de veritat) per pod
 ### `horari:versio` · String
 
 SHA-256 del darrer fitxer GTFS de Renfe carregat. Si el fitxer d'avui és igual, `load_gtfs.py` no el torna a carregar.
+
+### `user:{user_id}:searches` · Sorted Set · trajectes consultats (RF-10)
+
+Membre `{origen}>{destinació}` (dos `stop_id`, p. ex. `79300>71801`), puntuació = hora de la consulta en mil·lisegons Unix. Cada `GET /trips` fa `ZADD` i `ZREMRANGEBYRANK` per quedar-se només els 5 més nous. És la secció "Trajectes que consultes" de la Cartera: no cal que durin, per això són a Redis i no a PostgreSQL.
 
 ## Canals de Pub/Sub
 
