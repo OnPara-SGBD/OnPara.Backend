@@ -1,13 +1,13 @@
 """Bloc 4 · Usuaris, reputació i històric: endpoints de l'API.
 
-Fets: POST /auth/register, POST /auth/login, GET /auth/me i GET /profile.
-Previstos: GET /trains/{trip_id}/stats.
+Fets: POST /auth/register, POST /auth/login, GET /auth/me, GET /profile i
+GET /trains/{trip_id}/stats.
 Cada endpoint crida el servei del bloc (app/services/usuaris.py).
 """
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.auth import CurrentUser, logged_in_user
 from app.repositories.usuaris_repo import UsernameTaken, UserRow
@@ -15,11 +15,14 @@ from app.schemas.usuaris import (
     LoginIn,
     MovementOut,
     ProfileOut,
+    DayDelayOut,
     RankOut,
     RegisterIn,
     ReputationOut,
     SessionOut,
     StatsOut,
+    TrainStatsOut,
+    WeekdaySummaryOut,
     UserOut,
 )
 from app.services import usuaris as service
@@ -84,4 +87,20 @@ async def profile(user: Annotated[CurrentUser, Depends(logged_in_user)]) -> Prof
         rank=RankOut(position=p.rank[0], total=p.rank[1]) if p.rank else None,
         stats=StatsOut(reports=p.stats.reports, hits=p.stats.hits, gps_verified=p.stats.gps_verified),
         movements=[MovementOut(**vars(m)) for m in p.movements],
+    )
+
+
+@router.get("/trains/{trip_id}/stats", summary="Puntualitat del tren per dia de la setmana (RF-38)")
+async def train_stats(
+    trip_id: str,
+    weekday: Annotated[int | None, Query(ge=0, le=6, description="0 = dilluns; per defecte, el d'avui")] = None,
+) -> TrainStatsOut:
+    stats = await service.get_train_stats(trip_id, weekday)
+    return TrainStatsOut(
+        trip_id=trip_id,
+        weekday=stats.weekday,
+        late_threshold_min=service.LATE_MIN,
+        days=[DayDelayOut(day=d.day, max_delay_min=d.max_delay_min) for d in stats.days],
+        summary=WeekdaySummaryOut(**vars(stats.summary)),
+        by_weekday=[WeekdaySummaryOut(**vars(s)) for s in stats.by_weekday],
     )

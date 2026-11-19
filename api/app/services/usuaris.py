@@ -8,8 +8,9 @@ l'envia a cada petició a la capçalera "Authorization: Bearer <token>".
 """
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 import jwt
 from argon2 import PasswordHasher
@@ -171,3 +172,67 @@ async def get_profile(user_id: int) -> Profile:
         rank=await usuaris_repo.get_rank(user_id),
         movements=await usuaris_repo.get_movements(user_id),
     )
+
+
+# --- Estadístiques de puntualitat (RF-38) -------------------------------------------
+
+MADRID = ZoneInfo("Europe/Madrid")
+LATE_MIN = 5         # a partir de quants minuts de retard diem que un tren "arriba tard" (proposta)
+STATS_WEEKS = 8      # quantes setmanes enrere es miren
+
+
+@dataclass(frozen=True)
+class DayDelay:
+    day: date
+    max_delay_min: int | None  # None: aquell dia no hi ha dades
+
+
+@dataclass(frozen=True)
+class WeekdaySummary:
+    weekday: int               # 0 = dilluns ... 6 = diumenge
+    days_with_data: int
+    late_ratio: float | None   # 0..1, proporció de dies amb retard >= LATE_MIN
+    avg_delay_min: float | None
+
+
+@dataclass(frozen=True)
+class TrainStats:
+    weekday: int
+    days: list[DayDelay]           # els últims STATS_WEEKS dies d'aquest dia de la setmana, del més antic al més nou
+    summary: WeekdaySummary        # el resum d'aquest dia de la setmana
+    by_weekday: list[WeekdaySummary]
+
+
+def _summary(weekday: int, delays: list[int]) -> WeekdaySummary:
+    if not delays:
+        return WeekdaySummary(weekday, 0, None, None)
+    late = sum(1 for d in delays if d >= LATE_MIN)
+    return WeekdaySummary(weekday, len(delays), round(late / len(delays), 2), round(sum(delays) / len(delays), 1))
+
+
+async def get_train_stats(trip_id: str, weekday: int | None = None, today: date | None = None) -> TrainStats:
+    """Puntualitat del tren per dia de la setmana a partir de les Time Series (RF-38)."""
+    today = today or datetime.now(MADRID).date()
+    weekday = today.weekday() if weekday is None else weekday
+    start_day = today - timedelta(days=7 * STATS_WEEKS)
+    start = datetime.combine(start_day, time(0, 0), MADRID)
+    end = datetime.combine(today, time(0, 0), MADRID)  # fins ahir: avui encara no ha acabat
+
+    rows = await usuaris_repo.get_hourly_max_delays(
+        trip_id, int(start.timestamp() * 1000), int(end.timestamp() * 1000) - 1
+    )
+    # De les hores al dia d'aquí (amb el canvi d'hora inclòs): el màxim de les hores de cada dia
+    by_day: dict[date, int] = {}
+    for ts, value in rows:
+        day = datetime.fromtimestamp(ts / 1000, MADRID).date()
+        by_day[day] = max(by_day.get(day, 0), round(value / 60))
+
+    days = []
+    for weeks_ago in range(STATS_WEEKS, 0, -1):
+        day = today - timedelta(days=(today.weekday() - weekday) % 7 or 7) - timedelta(weeks=weeks_ago - 1)
+        days.append(DayDelay(day, by_day.get(day)))
+
+    by_weekday = [
+        _summary(wd, [delay for day, delay in by_day.items() if day.weekday() == wd]) for wd in range(7)
+    ]
+    return TrainStats(weekday=weekday, days=days, summary=by_weekday[weekday], by_weekday=by_weekday)

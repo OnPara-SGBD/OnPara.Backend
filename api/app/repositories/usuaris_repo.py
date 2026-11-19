@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from psycopg import errors
+from redis.exceptions import ResponseError
 
 from app.repositories.pg_repo import pool
 from app.repositories.redis_repo import redis
@@ -159,3 +160,24 @@ async def get_movements(user_id: int, limit: int = 5) -> list[Movement]:
         )
         rows = await cur.fetchall()
     return [Movement(*row) for row in rows]
+
+
+# --- Redis Time Series: històric de retards (RF-37, RF-38) ------------------------
+
+HOUR_MS = 3600 * 1000
+
+
+async def get_hourly_max_delays(trip_id: str, from_ms: int, to_ms: int) -> list[tuple[int, float]]:
+    """Retard màxim (en segons) de cada hora, amb TS.RANGE ... AGGREGATION max 3600000.
+
+    Es demana per hores (i no per dies) perquè les hores coincideixen amb les d'aquí
+    tant a l'hivern com a l'estiu; el servei les agrupa per dia.
+    Retorna [(inici de l'hora en ms, retard màxim)]; buit si el tren no té històric.
+    """
+    try:
+        rows = await redis.ts().range(
+            f"ts:delay:{trip_id}", from_ms, to_ms, aggregation_type="max", bucket_size_msec=HOUR_MS
+        )
+    except ResponseError:  # la sèrie no existeix
+        return []
+    return [(int(ts), float(value)) for ts, value in rows]

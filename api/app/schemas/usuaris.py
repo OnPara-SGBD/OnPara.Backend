@@ -66,3 +66,26 @@ class ProfileOut(BaseModel):
     rank: RankOut | None = Field(description="Posició al rànquing de rep:ranking (Redis)")
     stats: StatsOut
     movements: list[MovementOut]
+
+
+# --- Estadístiques de puntualitat (RF-38) ---
+
+class DayDelayOut(BaseModel):
+    day: date
+    max_delay_min: int | None = Field(description="Retard màxim d'aquell dia; null si no hi ha dades")
+
+
+class WeekdaySummaryOut(BaseModel):
+    weekday: int = Field(ge=0, le=6, description="0 = dilluns ... 6 = diumenge")
+    days_with_data: int
+    late_ratio: float | None = Field(description="Proporció de dies amb retard >= late_threshold_min (0 a 1)")
+    avg_delay_min: float | None
+
+
+class TrainStatsOut(BaseModel):
+    trip_id: str
+    weekday: int = Field(ge=0, le=6)
+    late_threshold_min: int = Field(description="A partir d'aquests minuts, el tren arriba tard")
+    days: list[DayDelayOut] = Field(description="Els últims dies d'aquest dia de la setmana, del més antic al més nou")
+    summary: WeekdaySummaryOut
+    by_weekday: list[WeekdaySummaryOut]

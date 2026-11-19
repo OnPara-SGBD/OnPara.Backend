@@ -20,7 +20,7 @@ Totes les claus que fa servir OnPara, qui les escriu i quins camps tenen. Això 
 | `ratelimit:{user_id}` | String | Bloc 3 | Bloc 3 | 10 min |
 | `rep:ranking` | Sorted Set | Bloc 4 | Blocs 3 i 4 | No |
 | `ingest:heartbeat` | String | Bloc 1 (`collector.py`) | Qualsevol, per veure que la ingesta va | 90 s |
-| Time Series de retards | Time Series | Bloc 4 (`workers/history.py`) | Bloc 4 | Ho decideix el bloc 4 |
+| `ts:delay:{trip_id}` | Time Series | Bloc 4 (`workers/history.py`) | Bloc 4 (estadístiques, rànquing de trens, previsió) | Retenció de 90 dies |
 
 ## Detall de cada clau
 
@@ -106,6 +106,13 @@ Membre `user_id`, puntuació = reputació actual entre 0 i 1. Un usuari nou val 
 ### `ingest:heartbeat` · String
 
 Hora de l'última volta del recol·lector.
+
+### `ts:delay:{trip_id}` · Time Series · històric de retards d'un tren (RF-37)
+
+- **Cada mostra:** timestamp = hora de la dada de Renfe (ms), valor = retard en segons.
+- **En crear-la** (ho fa el primer `TS.ADD`): `RETENTION` de 90 dies, `DUPLICATE_POLICY last` i etiquetes `kind=delay`, `trip={trip_id}`, `route={R11}`. Amb les etiquetes es poden llegir tots els trens d'una línia de cop: `TS.MRANGE - + FILTER kind=delay route=R11`.
+- **Per llegir-la:** `TS.RANGE ts:delay:{trip_id} <des de> <fins a> AGGREGATION max 3600000` dona el retard màxim de cada hora, i l'API ho agrupa per dia (`GET /trains/{trip_id}/stats`). Es fa per hores i no per dies perquè les hores coincideixen amb les d'aquí tant a l'hivern com a l'estiu.
+- A PostgreSQL, `stop_delays` guarda a més l'últim retard de cada tren per dia i parada.
 
 ## Canals de Pub/Sub
 

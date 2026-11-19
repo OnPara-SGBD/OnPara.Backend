@@ -82,6 +82,23 @@ services:
       postgres:
         condition: service_healthy
 
+  # Bloc 4 · Worker d'històric: stream:feed -> Time Series ts:delay:{trip_id} (RF-37)
+  # Després de canviar-ne el codi: docker compose restart history
+  history:
+    build: ./ingest
+    command: ["python", "-u", "-m", "workers.history"]
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      DATABASE_URL: postgresql://${POSTGRES_USER:-onpara}:${POSTGRES_PASSWORD:-onpara}@postgres:5432/${POSTGRES_DB:-onpara}
+    volumes:
+      - ./ingest:/code
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+
   # RedisInsight: per veure les claus i els streams de Redis des del navegador
   redisinsight:
     image: redis/redisinsight:latest
