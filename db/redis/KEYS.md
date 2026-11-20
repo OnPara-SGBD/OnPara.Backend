@@ -33,6 +33,7 @@ Totes les claus que fa servir OnPara, qui les escriu i quins camps tenen. Això 
 | `avisos:{user_id}` | List | Bloc 2 (`workers/reminders.py`) | Bloc 2 (`GET /avisos`) | 2 dies |
 | Canal `user:{user_id}:avisos` | Pub/Sub | Bloc 2 (`workers/reminders.py`) | Bloc 2 (WebSocket `/ws/avisos`) | — |
 | `user:{user_id}:habituals:{dia}` | String | Bloc 2 (`app.jobs.habituals` i la Cartera) | Bloc 2 | 36 h |
+| `user:{user_id}:scans` | String | Bloc 2 (`POST /tickets/scan`) | Bloc 2 | 1 h |
 | `capo:bench` | Sorted Set | Bloc 4 (pantalla "Sota el capó") | Bloc 4 | Només dura la comparació amb PostgreSQL |
 | `ts:delay:{trip_id}` | Time Series | Bloc 4 (`workers/history.py`) | Bloc 4 (estadístiques, rànquing de trens amb `TS.MRANGE`, previsió) | Retenció de 90 dies |
 
@@ -182,6 +183,10 @@ El mateix JSON, publicat al moment amb `PUBLISH`. El WebSocket `/ws/avisos?token
 ### `user:{user_id}:habituals:{dia}` · String · avui ja s'han posat els habituals a la cartera (RF-07)
 
 El job `app.jobs.habituals` (cada 10 min) i la Cartera (cada 30 s) posen a la cartera el tren d'avui i de demà de cada habitual. La primera vegada del dia ho fan de debò i deixen aquesta marca (`SET ... EX 129600`); les altres només fan `EXISTS` i no toquen PostgreSQL. Quan l'usuari crea o canvia un habitual es fa igualment, sense mirar la marca.
+
+### `user:{user_id}:scans` · String · límit de l'escàner (RF-08)
+
+`INCR` a cada foto i `EXPIRE ... 3600 NX` (el compte comença amb la primera i no es renova). A partir de la 11a en una hora, `POST /tickets/scan` respon 429: Tesseract tarda uns segons per foto.
 
 ### Estacions a prop (RF-04): sense clau pròpia
 

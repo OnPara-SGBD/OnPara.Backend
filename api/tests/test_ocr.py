@@ -74,6 +74,19 @@ def test_impossible_dates_are_ignored():
 
 # --- Endpoint ------------------------------------------------------------------------
 
+@pytest.fixture(autouse=True)
+def scans_allowed(monkeypatch):
+    """Per defecte, l'usuari encara no ha arribat al límit d'escanejos."""
+    counted = []
+
+    async def count(user_id, window_s):
+        counted.append(window_s)
+        return len(counted)
+
+    monkeypatch.setattr(trajectes_repo, "count_scan", count)
+    return counted
+
+
 @pytest.fixture
 def fake_ocr(monkeypatch):
     async def stations():
@@ -117,3 +130,15 @@ def test_read_image_rejects_a_text_file():
     pytest.importorskip("PIL")
     with pytest.raises(ocr.UnreadableImage):
         ocr.read_image(b"no soc una foto")
+
+
+def test_scan_limit_per_hour(client, fake_ocr, fake_users, monkeypatch):
+    fake_users.add("demo", "x")
+
+    async def eleventh(user_id, window_s):
+        assert window_s == 3600
+        return 11
+
+    monkeypatch.setattr(trajectes_repo, "count_scan", eleventh)
+    response = client.post("/tickets/scan", files={"photo": ("b.jpg", b"jpeg", "image/jpeg")})
+    assert response.status_code == 429

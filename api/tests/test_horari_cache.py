@@ -73,7 +73,13 @@ def test_the_timing_says_where_the_timetable_came_from(cache):
     trajectes_repo.horari_timing.set(None)
 
 
-def test_bench_endpoint(client, monkeypatch):
+def test_bench_is_only_for_admins(client, fake_users):
+    fake_users.add("demo", "x")
+    assert client.get("/trips/bench", params={"from": "79300", "to": "71801"}).status_code == 403
+
+
+def test_bench_endpoint(client, monkeypatch, fake_users):
+    fake_users.add("demo", "x", role="admin")
     async def bench(origin, destination, day, runs):
         assert runs == 5
         return 31.4567, 0.4321, 42

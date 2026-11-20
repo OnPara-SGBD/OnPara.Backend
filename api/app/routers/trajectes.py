@@ -116,12 +116,20 @@ async def next_trip(
     return await service.next_trip(origin, destination, day, after)
 
 
-@router.get("/trips/bench", summary="Quant tarda llegir l'horari d'un dia de PostgreSQL i de Redis")
+@router.get(
+    "/trips/bench",
+    summary="Quant tarda llegir l'horari d'un dia de PostgreSQL i de Redis (només administradors)",
+    responses={403: {"description": "No ets administrador"}},
+)
 async def bench_trips(
     origin: Annotated[str, Query(alias="from", min_length=1, max_length=50)],
     destination: Annotated[str, Query(alias="to", min_length=1, max_length=50)],
+    user: UserDep,
     day: Annotated[date | None, Query(alias="date")] = None,
 ) -> HorariBenchOut:
+    # Cada crida fa 10 consultes: és per a la demo, no per a qualsevol (la nota de l'app també és només per a admins)
+    if user.role != "admin":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Només per a administradors.")
     return await service.bench(origin, destination, day)
 
 
@@ -182,10 +190,16 @@ async def add_ticket(body: TicketIn, user: UserDep) -> TicketOut:
     responses={
         413: {"description": "La foto fa més de 8 MB"},
         415: {"description": "No és una imatge"},
+        429: {"description": "Massa bitllets escanejats l'última hora"},
         503: {"description": "El servidor no té Tesseract instal·lat"},
     },
 )
 async def scan_ticket(user: UserDep, photo: Annotated[UploadFile, File(description="Foto del bitllet")]) -> TicketScanOut:
+    # Tesseract tarda uns segons per foto: com a molt 10 per hora i usuari (INCR + EXPIRE, com els reports del bloc 3)
+    if await trajectes_repo.count_scan(user.id, ocr.SCAN_WINDOW_S) > ocr.MAX_SCANS:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS, "Has escanejat massa bitllets. Torna-ho a provar d'aquí una estona."
+        )
     data = await photo.read(ocr.MAX_IMAGE_BYTES + 1)
     if len(data) > ocr.MAX_IMAGE_BYTES:
         raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "La foto és massa gran (màxim 8 MB).")

@@ -18,6 +18,8 @@ from difflib import SequenceMatcher
 from app.services.trajectes import normalize
 
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
+MAX_SCANS = 10          # bitllets per usuari i hora
+SCAN_WINDOW_S = 3600
 # Paraules que diuen què ve després, en català, castellà i anglès
 ORIGIN_WORDS = {"origen", "origin", "de", "des", "desde", "sortida", "salida", "from"}
 DESTINATION_WORDS = {"desti", "destino", "destinacio", "destination", "a", "fins", "hasta", "arribada", "llegada", "to"}

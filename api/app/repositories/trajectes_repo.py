@@ -8,6 +8,7 @@ Claus de Redis del bloc (vegeu db/redis/KEYS.md):
 - reminders:due (Sorted Set): avisos programats, puntuació = quan s'ha d'avisar (RF-07)
 - avisos:{user_id} (List): els últims avisos enviats a l'usuari (els escriu ingest/workers/reminders.py)
 - user:{user_id}:habituals:{dia} (String amb TTL): avui ja s'han posat a la cartera els trens dels habituals
+- user:{user_id}:scans (String amb TTL): quants bitllets ha escanejat l'última hora (límit de l'OCR)
 - user:{user_id}:counted:{origen}>{destí} (String amb TTL): per comptar cada cerca un sol cop
 - train:{trip_id} (Hash, l'escriu el bloc 1): només es llegeix, per al retard en directe
 
@@ -127,6 +128,16 @@ async def popular_stations(limit: int) -> list[dict[str, str]]:
         for (stop_id, score), (name, lines) in zip(ranked, details, strict=True)
         if name  # una estació que ja no és a l'horari
     ]
+
+
+async def count_scan(user_id: int, window_s: int) -> int:
+    """INCR user:{id}:scans i, si és el primer de la finestra, EXPIRE: quants n'ha fet aquesta hora."""
+    key = f"user:{user_id}:scans"
+    async with redis.pipeline(transaction=True) as pipe:
+        pipe.incr(key)
+        pipe.expire(key, window_s, nx=True)  # NX: el compte enrere comença amb el primer, no es renova
+        count, _ = await pipe.execute()
+    return int(count)
 
 
 async def get_station_names(stop_ids: list[str]) -> dict[str, str]:
