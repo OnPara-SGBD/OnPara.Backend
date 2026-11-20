@@ -146,6 +146,27 @@ def test_trips_today_from_an_earlier_hour_include_trains_that_have_left(client, 
     assert [t["trip_id"] for t in body] == ["t0735", "t0805", "t0835", "t0905"]
 
 
+def test_next_trip_looks_at_the_following_days(client, fake_trips, fake_users):
+    # Avui (dijous 19) a partir de les 20:00 ja no n'hi ha; el fals horari només té trens el dia 19,
+    # així que tampoc els dies següents: no n'hi ha cap
+    body = client.get("/trips/next", params={"from": "79300", "to": "71801", "after": "20:00"})
+    assert body.status_code == 200 and body.json() is None
+    days = sorted({c[0] for c in fake_trips if c[0] != "search"})
+    assert days[0] == TODAY - timedelta(days=1) and days[-1] == TODAY + timedelta(days=13)  # 14 dies
+
+
+def test_next_trip_is_the_first_one_from_that_hour(client, fake_trips, fake_users):
+    body = client.get("/trips/next", params={"from": "79300", "to": "71801", "after": "08:20"}).json()
+    assert body["trip_id"] == "t0835" and body["departure"] == "08:35"
+
+
+def test_next_trip_on_a_later_day(client, fake_trips, fake_users):
+    # El dia 18 a partir de les 23:00 no n'hi ha cap. El 19 és avui (són les 08:10): es busca des d'ara,
+    # i el primer és el de les 08:05, que porta +7 min i encara no ha sortit
+    body = client.get("/trips/next", params={"from": "79300", "to": "71801", "date": "2026-11-18", "after": "23:00"})
+    assert body.json()["trip_id"] == "t0805" and body.json()["service_date"] == "2026-11-19"
+
+
 def test_trips_hour_must_be_valid(client, fake_trips, fake_users):
     assert client.get("/trips", params={"from": "79300", "to": "71801", "after": "25:99"}).status_code == 422
 

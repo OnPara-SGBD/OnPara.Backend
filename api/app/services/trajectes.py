@@ -158,6 +158,24 @@ async def find_trips(
     return options[:limit]
 
 
+NEXT_TRIP_DAYS = 14  # fins a quants dies endavant es busca el proper tren
+
+
+async def next_trip(origin: str, destination: str, day: date | None = None, after: time | None = None) -> TripOptionOut | None:
+    """El primer tren que fa el trajecte a partir del dia i l'hora demanats, mirant fins a 14 dies endavant.
+
+    Serveix per dir "no hi ha trens; el proper és dissabte a les 07:35" quan la cerca surt buida.
+    None vol dir que no n'hi ha cap: no hi ha cap tren directe entre aquestes dues estacions.
+    """
+    first = day or now_local().date()
+    for offset in range(NEXT_TRIP_DAYS):
+        # El primer dia, des de l'hora demanada (o ara); els següents, des de les 00:00
+        trips = await find_trips(origin, destination, first + timedelta(days=offset), after if offset == 0 else None, 1)
+        if trips:
+            return trips[0]
+    return None
+
+
 # --- Trajectes consultats sense guardar (RF-10) ----------------------------------------
 
 async def remember_search(user_id: int, origin: str, destination: str) -> None:
