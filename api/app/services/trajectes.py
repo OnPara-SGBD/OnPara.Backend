@@ -185,6 +185,7 @@ async def recent_searches(user_id: int) -> list[RecentSearchOut]:
 # --- Cartera (RF-06, RF-09, RF-10) ---------------------------------------------------
 
 PAST_DAYS = 14  # quants dies enrere es mostren els trajectes anteriors
+REPORTS_WINDOW = timedelta(hours=3)  # els avisos dels viatgers que compten a la cartera
 
 
 class TripNotFound(Exception):
@@ -259,10 +260,18 @@ async def list_tickets(user_id: int) -> list[TicketOut]:
     upcoming.sort(key=lambda item: at(item[0].service_date, item[0].departure_s) if item[0].departure_s is not None else far_future)
     past.sort(key=lambda item: (item[0].service_date, item[0].departure_s or 0), reverse=True)
 
+    # Avisos dels viatgers (bloc 3) dels trens d'avui que encara s'han de fer, per al senyal de la cartera
+    since_ms = int((now - REPORTS_WINDOW).timestamp() * 1000)
+    reports = await trajectes_repo.recent_report_counts(
+        sorted({row.trip_id for row, _ in upcoming if runs_today(row, now)}), since_ms
+    )
+
     result = []
     for i, (row, state) in enumerate(upcoming):
         when = "avui" if i == 0 and row.service_date <= now.date() else "proper"
         ticket = ticket_out(row, state, when)
+        if runs_today(row, now):
+            ticket.reports = reports.get(row.trip_id, 0)
         if when == "avui" and ticket.live and ticket.live.next_stop_id:
             seconds = await trajectes_repo.stop_time(row.trip_id, ticket.live.next_stop_id)
             if seconds is not None:

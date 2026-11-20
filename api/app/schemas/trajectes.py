@@ -92,3 +92,6 @@ class TicketOut(BaseModel):
     final_delay_s: int | None = Field(
         default=None, description="Retard amb què va arribar (només els anteriors), si se sap (RF-09)"
     )
+    reports: int = Field(
+        default=0, description="Avisos dels viatgers en aquest tren les últimes hores (bloc 3). Només els d'avui"
+    )

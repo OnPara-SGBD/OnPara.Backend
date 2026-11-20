@@ -14,7 +14,7 @@ Totes les claus que fa servir OnPara, qui les escriu i quins camps tenen. Això 
 | `stream:reports` | Stream | Bloc 3 (API) | Worker de reputació (bloc 4) | No, `MAXLEN ~ 100000` |
 | `train:{trip_id}` | Hash | Bloc 1 (`workers/live.py`) | Blocs 2, 3 i 4 (previsió de retard) | 2 h, es renova a cada actualització |
 | `trains:geo` | GEO | Bloc 1 (`workers/live.py`) | Bloc 1 (mapa), bloc 3 (GPS) | Se'n treu el tren quan acaba |
-| `trip:{trip_id}:reports` | Sorted Set | Bloc 3 | Bloc 3, bloc 4 | 6 h |
+| `trip:{trip_id}:reports` | Sorted Set | Bloc 3 | Bloc 3, bloc 4, bloc 2 (només `ZCOUNT`, per a l'avís de la cartera) | 6 h |
 | `incident:{report_id}` | Hash | Bloc 3 | Blocs 3 i 4 | 6 h |
 | `trip:{trip_id}:riders` | Set | Bloc 3 | Bloc 3 | 6 h |
 | `ratelimit:{user_id}` | String | Bloc 3 | Bloc 3 | 10 min |

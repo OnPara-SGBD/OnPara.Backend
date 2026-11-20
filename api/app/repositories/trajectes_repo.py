@@ -137,6 +137,22 @@ async def find_trips(origin: str, destination: str, day: date, after_s: int, lim
     return [TripRow(*row) for row in rows]
 
 
+# --- Redis: avisos dels viatgers (trip:{trip_id}:reports, bloc 3) -------------------
+
+async def recent_report_counts(trip_ids: list[str], since_ms: int) -> dict[str, int]:
+    """Quants reports té cada tren des de since_ms: un ZCOUNT per tren, tots en un sol viatge (pipeline).
+
+    Només es llegeix la clau del bloc 3 (KEYS.md); el detall de cada report el mostra la seva pantalla.
+    """
+    if not trip_ids:
+        return {}
+    async with redis.pipeline(transaction=False) as pipe:
+        for trip_id in trip_ids:
+            pipe.zcount(f"trip:{trip_id}:reports", since_ms, "+inf")
+        counts = await pipe.execute()
+    return {trip_id: int(count) for trip_id, count in zip(trip_ids, counts, strict=True) if count}
+
+
 # --- Redis: estat en directe dels trens (train:{trip_id}, bloc 1) ---------------------
 
 async def live_states(trip_ids: list[str]) -> dict[str, dict[str, str]]:

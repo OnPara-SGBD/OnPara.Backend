@@ -200,9 +200,14 @@ def fake_wallet(monkeypatch):
     async def stop_time(trip_id, stop_id):
         return 8 * 3600 + 19 * 60
 
+    async def report_counts(trip_ids, since_ms):
+        live_asked.append(("reports", tuple(trip_ids), since_ms))
+        return {"t0805": 2}
+
     monkeypatch.setattr(trajectes_repo, "list_tickets", list_tickets)
     monkeypatch.setattr(trajectes_repo, "live_states", live)
     monkeypatch.setattr(trajectes_repo, "stop_time", stop_time)
+    monkeypatch.setattr(trajectes_repo, "recent_report_counts", report_counts)
     monkeypatch.setattr(service, "now_local", lambda: NOW)
     return live_asked
 
@@ -218,7 +223,18 @@ def test_wallet_puts_todays_train_first_then_upcoming_then_past(client, fake_wal
     assert today["next_stop_scheduled"] == "08:19"          # "Propera parada 08:19 -> 08:26"
     assert body[4]["final_delay_s"] == 720 and body[4]["live"] is None   # RF-09: va arribar +12
     # L'estat en directe (train:{trip_id}) només es demana per als trens d'avui
-    assert sorted(fake_wallet) == ["t0705", "t0805", "t1835"]
+    assert sorted(t for t in fake_wallet if isinstance(t, str)) == ["t0705", "t0805", "t1835"]
+
+
+def test_wallet_shows_how_many_reports_todays_trains_have(client, fake_wallet, fake_users):
+    fake_users.add("demo", "x")
+    body = {t["id"]: t for t in client.get("/tickets").json()}
+    assert body[1]["reports"] == 2      # el de les 08:05 té 2 avisos dels viatgers
+    assert body[2]["reports"] == 0
+    assert body[5]["reports"] == 0      # demà: els reports d'avui no parlen d'aquest viatge
+    # Només es pregunta pels trens d'avui que queden, i pels avisos de les últimes 3 hores
+    asked = [c for c in fake_wallet if isinstance(c, tuple)]
+    assert asked == [("reports", ("t0805", "t1835"), int((NOW - timedelta(hours=3)).timestamp() * 1000))]
 
 
 def test_a_train_that_is_no_longer_in_the_timetable_still_shows(client, fake_users, monkeypatch):
