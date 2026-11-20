@@ -5,6 +5,7 @@
 - GET    /stations/popular       les estacions més buscades (RF-04)
 - GET    /trips?from=&to=        trens que fan un trajecte a partir d'ara (RF-05)
 - GET    /trips/next             el proper tren disponible, si la cerca surt buida (RF-05)
+- GET    /trips/bench            l'horari llegit de PostgreSQL i de la memòria cau de Redis: quant tarda
 - GET    /trips/recent           trajectes que he consultat sense guardar (RF-10)
 - GET    /tickets                la meva cartera: avui, propers i anteriors (RF-06, RF-09)
 - POST   /tickets                guardar un tren a la cartera (RF-06)
@@ -23,9 +24,10 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.auth import CurrentUser, current_user
 from app.config import settings
-from app.repositories.trajectes_repo import TicketExists
+from app.repositories.trajectes_repo import TicketExists, horari_timing
 from app.repositories import trajectes_repo
 from app.schemas.trajectes import (
+    HorariBenchOut,
     RecentSearchOut,
     StationNearOut,
     StationOut,
@@ -99,11 +101,21 @@ async def next_trip(
     return await service.next_trip(origin, destination, day, after)
 
 
+@router.get("/trips/bench", summary="Quant tarda llegir l'horari d'un dia de PostgreSQL i de Redis")
+async def bench_trips(
+    origin: Annotated[str, Query(alias="from", min_length=1, max_length=50)],
+    destination: Annotated[str, Query(alias="to", min_length=1, max_length=50)],
+    day: Annotated[date | None, Query(alias="date")] = None,
+) -> HorariBenchOut:
+    return await service.bench(origin, destination, day)
+
+
 @router.get("/trips", summary="Trens que fan un trajecte, a partir d'ara o del dia i l'hora que triïs (RF-05)")
 async def find_trips(
     origin: Annotated[str, Query(alias="from", min_length=1, max_length=50, description="stop_id de l'origen")],
     destination: Annotated[str, Query(alias="to", min_length=1, max_length=50, description="stop_id de la destinació")],
     user: Annotated[CurrentUser | None, Depends(optional_user)],
+    response: Response,
     day: Annotated[date | None, Query(alias="date", description="Un altre dia (per defecte, avui a partir d'ara)")] = None,
     after: Annotated[
         time | None, Query(description="Trens que surten a partir d'aquesta hora, HH:MM (per defecte, ara)")
@@ -111,9 +123,16 @@ async def find_trips(
 ) -> list[TripOptionOut]:
     if origin == destination:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "L'origen i la destinació són la mateixa estació.")
+    timing: list[tuple[str, float]] = []
+    horari_timing.set(timing)
     trips = await service.find_trips(origin, destination, day, after)
     if user is not None:
         await service.remember_search(user.id, origin, destination)
+    if timing:
+        # D'on ha sortit l'horari (la primera lectura de la petició): redis o postgres, i quant ha tardat
+        source, ms = timing[-1]
+        response.headers["X-Horari-Font"] = source
+        response.headers["Server-Timing"] = f'horari;dur={ms:.2f};desc="{source}"'
     return trips
 
 

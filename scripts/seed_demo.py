@@ -106,6 +106,8 @@ def clean(pg: psycopg.Connection, r: redis.Redis) -> None:
     pg.commit()
 
     keys = list(r.scan_iter("train:demo-*")) + list(r.scan_iter("trip:demo-*")) + list(r.scan_iter("ts:delay:demo-*"))
+    # Memòria cau de l'horari (bloc 2): els trens de prova canvien sense canviar la versió de l'horari
+    keys += list(r.scan_iter("cache:trips:*:demo-*"))
     keys += [f"incident:{rid}" for rid in report_ids]
     if keys:
         r.delete(*keys)

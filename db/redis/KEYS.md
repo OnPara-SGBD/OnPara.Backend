@@ -28,6 +28,7 @@ Totes les claus que fa servir OnPara, qui les escriu i quins camps tenen. Això 
 | `user:{user_id}:searches` | Sorted Set | Bloc 2 (`GET /trips`) | Bloc 2 (`GET /trips/recent`) | 30 dies sense consultar res |
 | `stations:popular` | Sorted Set | Bloc 2 (`GET /trips`) | Bloc 2 (`GET /stations/popular`) | No |
 | `user:{user_id}:counted:{origen}>{destí}` | String | Bloc 2 (`GET /trips`) | Bloc 2 | 6 h |
+| `cache:trips:{versió}:{origen}:{destí}:{dia}` | String (JSON) | Bloc 2 (`GET /trips`, la primera vegada) | Bloc 2 | 6 h |
 | `capo:bench` | Sorted Set | Bloc 4 (pantalla "Sota el capó") | Bloc 4 | Només dura la comparació amb PostgreSQL |
 | `ts:delay:{trip_id}` | Time Series | Bloc 4 (`workers/history.py`) | Bloc 4 (estadístiques, rànquing de trens amb `TS.MRANGE`, previsió) | Retenció de 90 dies |
 
@@ -153,6 +154,12 @@ Membre `stop_id`, puntuació = quantes vegades s'ha buscat com a origen o destin
 ### `user:{user_id}:counted:{origen}>{destí}` · String · per comptar cada cerca un sol cop
 
 La pantalla torna a demanar els trens cada 30 s. `SET ... NX EX 21600`: només si la clau no existia es fa el `ZINCRBY` de `stations:popular`, així una mateixa cerca compta un cop cada 6 hores.
+
+### `cache:trips:{versió}:{origen}:{destí}:{dia}` · String · memòria cau de l'horari (cache-aside)
+
+Tots els trens d'un dia entre dues estacions, en JSON (`[[trip_id, dia, línia, color, destinació, sortida_s, arribada_s], ...]`). La consulta a PostgreSQL fa un JOIN de `stop_times` amb ella mateixa i el calendari; com que l'horari d'un dia no canvia, la primera vegada es guarda aquí amb `SET ... EX 21600` i les següents (qualsevol hora, qualsevol usuari) és un `GET`. El filtre per hora es fa a l'API sobre aquesta llista. El retard en directe no hi és mai: es llegeix de `train:{trip_id}` cada vegada.
+
+`{versió}` són els 12 primers caràcters de `horari:versio`: quan Renfe publica un horari nou, les claus canvien soles i les velles caduquen. `seed_demo.py` esborra les dels trens de prova. `GET /trips` diu d'on ha llegit l'horari a les capçaleres `X-Horari-Font` i `Server-Timing`, i `GET /trips/bench` compara les dues vies.
 
 ### Estacions a prop (RF-04): sense clau pròpia
 

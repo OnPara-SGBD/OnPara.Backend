@@ -4,6 +4,7 @@ Claus de Redis del bloc (vegeu db/redis/KEYS.md):
 - station:{stop_id} i l'índex idx:stations (Redis Search): cerca d'estacions (RF-04)
 - user:{user_id}:searches (Sorted Set): trajectes consultats sense guardar (RF-10)
 - stations:popular (Sorted Set): quantes vegades s'ha buscat cada estació (RF-04)
+- cache:trips:{versió}:{origen}:{destí}:{dia} (String amb TTL): memòria cau dels trens d'un dia
 - user:{user_id}:counted:{origen}>{destí} (String amb TTL): per comptar cada cerca un sol cop
 - train:{trip_id} (Hash, l'escriu el bloc 1): només es llegeix, per al retard en directe
 
@@ -11,8 +12,11 @@ Taules de PostgreSQL: stations, routes, trips, stop_times, calendar, calendar_da
 (l'horari de Renfe, el carrega ingest/load_gtfs.py) i tickets (la cartera).
 """
 
+import json
+import statistics
 import time
-from dataclasses import dataclass
+from contextvars import ContextVar
+from dataclasses import astuple, dataclass
 from datetime import date
 
 from psycopg import errors
@@ -190,14 +194,94 @@ _TRIPS_SQL = f"""
 """
 
 
-async def find_trips(origin: str, destination: str, day: date, after_s: int, limit: int) -> list[TripRow]:
+DAY_LIMIT = 2000  # tots els trens d'un dia entre dues estacions (a Rodalies no n'hi ha ni 200)
+
+
+async def day_trips_pg(origin: str, destination: str, day: date) -> list[TripRow]:
+    """Tots els trens d'un dia entre dues estacions, de PostgreSQL (la font de veritat)."""
     async with pool.connection(timeout=3) as conn:
         cur = await conn.execute(
             _TRIPS_SQL,
-            {"origin": origin, "destination": destination, "day": day, "after": after_s, "limit": limit},
+            {"origin": origin, "destination": destination, "day": day, "after": 0, "limit": DAY_LIMIT},
         )
         rows = await cur.fetchall()
     return [TripRow(*row) for row in rows]
+
+
+# --- Redis: memòria cau de l'horari (cache-aside) --------------------------------------
+#
+# La consulta de dalt fa un JOIN de stop_times amb ella mateixa (400.000 files) i el calendari.
+# L'horari d'un dia no canvia, així que el resultat es guarda a Redis i les següents vegades
+# (qualsevol hora del dia, qualsevol usuari) es llegeix d'allà. El retard en directe no es
+# guarda mai aquí: es llegeix cada vegada de train:{trip_id}.
+# La clau porta la versió de l'horari (horari:versio, la posa load_gtfs.py): quan Renfe en
+# publica un de nou, les claus canvien soles i les velles caduquen pel seu TTL.
+
+CACHE_TTL = 6 * 3600
+VERSION_KEY = "horari:versio"
+VERSION_REFRESH_S = 60
+_version: dict[str, object] = {"value": "", "read_at": 0.0}
+# D'on ha sortit l'horari en aquesta petició i quant ha tardat: el router ho posa a les capçaleres
+horari_timing: ContextVar[list[tuple[str, float]] | None] = ContextVar("horari_timing", default=None)
+
+
+async def horari_version() -> str:
+    """La versió de l'horari (els 12 primers caràcters del SHA-256), recordada 60 s a memòria."""
+    if time.monotonic() - float(_version["read_at"]) > VERSION_REFRESH_S:  # type: ignore[arg-type]
+        _version["value"] = ((await redis.get(VERSION_KEY)) or "sense-versio")[:12]
+        _version["read_at"] = time.monotonic()
+    return str(_version["value"])
+
+
+def cache_key(version: str, origin: str, destination: str, day: date) -> str:
+    return f"cache:trips:{version}:{origin}:{destination}:{day.isoformat()}"
+
+
+def _encode(rows: list[TripRow]) -> str:
+    return json.dumps([[r.trip_id, r.service_date.isoformat(), *astuple(r)[2:]] for r in rows])
+
+
+def _decode(raw: str) -> list[TripRow]:
+    return [TripRow(row[0], date.fromisoformat(row[1]), *row[2:]) for row in json.loads(raw)]
+
+
+async def day_trips(origin: str, destination: str, day: date) -> list[TripRow]:
+    """Cache-aside: GET de Redis i, si no hi és, PostgreSQL + SET ... EX 6 h."""
+    started = time.perf_counter()
+    key = cache_key(await horari_version(), origin, destination, day)
+    raw = await redis.get(key)
+    if raw is not None:
+        rows, source = _decode(raw), "redis"
+    else:
+        rows, source = await day_trips_pg(origin, destination, day), "postgres"
+        await redis.set(key, _encode(rows), ex=CACHE_TTL)
+    timing = horari_timing.get()
+    if timing is not None:
+        timing.append((source, (time.perf_counter() - started) * 1000))
+    return rows
+
+
+async def find_trips(origin: str, destination: str, day: date, after_s: int, limit: int) -> list[TripRow]:
+    """Els trens d'un dia que surten a partir de after_s (segons des de la mitjanit del dia de servei)."""
+    rows = await day_trips(origin, destination, day)
+    return [r for r in rows if r.departure_s >= after_s][:limit]
+
+
+async def bench_day_trips(origin: str, destination: str, day: date, runs: int) -> tuple[float, float, int]:
+    """Mateixa consulta, runs vegades a cada lloc: mediana de PostgreSQL i de Redis (GET + llegir el JSON), en ms."""
+    pg_ms, redis_ms = [], []
+    rows: list[TripRow] = []
+    for _ in range(runs):
+        started = time.perf_counter()
+        rows = await day_trips_pg(origin, destination, day)
+        pg_ms.append((time.perf_counter() - started) * 1000)
+    key = cache_key(await horari_version(), origin, destination, day)
+    await redis.set(key, _encode(rows), ex=CACHE_TTL)
+    for _ in range(runs):
+        started = time.perf_counter()
+        _decode(await redis.get(key) or "[]")
+        redis_ms.append((time.perf_counter() - started) * 1000)
+    return statistics.median(pg_ms), statistics.median(redis_ms), len(rows)
 
 
 # --- Redis: avisos dels viatgers (trip:{trip_id}:reports, bloc 3) -------------------

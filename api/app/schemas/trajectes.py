@@ -56,6 +56,15 @@ class TripOptionOut(BaseModel):
     live: LiveOut | None = Field(default=None, description="Null si Renfe encara no en dona dades")
 
 
+class HorariBenchOut(BaseModel):
+    """La mateixa consulta de l'horari feta a PostgreSQL i llegida de la memòria cau de Redis."""
+
+    postgres_ms: float = Field(description="Mediana del JOIN de stop_times + calendari a PostgreSQL")
+    redis_ms: float = Field(description="Mediana del GET de la memòria cau de Redis (i llegir-ne el JSON)")
+    trains: int = Field(description="Quants trens fan aquest trajecte aquell dia")
+    runs: int
+
+
 class RecentSearchOut(BaseModel):
     """Un trajecte que l'usuari ha consultat sense guardar-lo (RF-10)."""
 

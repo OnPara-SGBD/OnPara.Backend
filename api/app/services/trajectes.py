@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 from app.repositories import trajectes_repo
 from app.repositories.trajectes_repo import TripRow
 from app.schemas.trajectes import (
+    HorariBenchOut,
     LiveOut,
     StationNearOut,
     StationPopularOut,
@@ -195,6 +196,17 @@ async def find_trips(
 
 
 NEXT_TRIP_DAYS = 14  # fins a quants dies endavant es busca el proper tren
+BENCH_RUNS = 5
+
+
+async def bench(origin: str, destination: str, day: date | None = None) -> HorariBenchOut:
+    """Compara la velocitat de llegir l'horari d'un dia de PostgreSQL i de la memòria cau de Redis."""
+    postgres_ms, redis_ms, trains = await trajectes_repo.bench_day_trips(
+        origin, destination, day or now_local().date(), BENCH_RUNS
+    )
+    return HorariBenchOut(
+        postgres_ms=round(postgres_ms, 2), redis_ms=round(redis_ms, 3), trains=trains, runs=BENCH_RUNS
+    )
 
 
 async def next_trip(origin: str, destination: str, day: date | None = None, after: time | None = None) -> TripOptionOut | None:
