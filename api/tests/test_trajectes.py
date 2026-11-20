@@ -119,6 +119,17 @@ def test_trips_from_now_keep_a_delayed_train_that_has_not_left(client, fake_trip
     assert (TODAY - timedelta(days=1), 7 * 3600 + 40 * 60 + 24 * 3600) in fake_trips
 
 
+def test_asking_for_one_train_skips_the_ones_that_have_left(fake_trips, monkeypatch):
+    # Són les 08:40: la base de dades torna el de les 08:35 (es mira 30 min enrere pels que van tard),
+    # però ja ha marxat. Amb limit=1 (el proper tren dels consultats i de /trips/next) no ha de
+    # quedar buit, sinó donar el següent: el de les 09:05
+    import asyncio
+
+    monkeypatch.setattr(service, "now_local", lambda: NOW.replace(minute=40))
+    trips = asyncio.run(service.find_trips("79300", "71801", limit=1))
+    assert [t.trip_id for t in trips] == ["t0905"]
+
+
 def test_trips_are_remembered_for_the_user(client, fake_trips, fake_users):
     fake_users.add("demo", "x")
     client.get("/trips", params={"from": "79300", "to": "71801"})

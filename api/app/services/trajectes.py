@@ -146,9 +146,12 @@ async def find_trips(
     else:
         start = after.hour * 3600 + after.minute * 60 if after else 0
 
+    # Es demanen sempre prou trens: si se'n demanés només 1 i ja hagués marxat, el filtre
+    # still_to_leave d'aquí sota el trauria i no en quedaria cap ("no hi ha trens" sense ser cert)
+    wanted = max(limit, TRIP_RESULTS)
     # Els trens de matinada del servei del dia abans tenen hores de més de 24:00 ("24:40")
-    rows = await trajectes_repo.find_trips(origin, destination, day - timedelta(days=1), start + DAY_S, limit)
-    rows += await trajectes_repo.find_trips(origin, destination, day, start, limit)
+    rows = await trajectes_repo.find_trips(origin, destination, day - timedelta(days=1), start + DAY_S, wanted)
+    rows += await trajectes_repo.find_trips(origin, destination, day, start, wanted)
 
     states = await trajectes_repo.live_states([r.trip_id for r in rows])
     options = [trip_option(r, states.get(r.trip_id)) for r in rows]
