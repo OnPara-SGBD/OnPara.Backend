@@ -129,23 +129,30 @@ def still_to_leave(option: TripOptionOut, now: datetime) -> bool:
     return option.departure_at + timedelta(seconds=max(delay, 0)) >= now - timedelta(minutes=1)
 
 
-async def find_trips(origin: str, destination: str, day: date | None = None, limit: int = TRIP_RESULTS) -> list[TripOptionOut]:
-    """Trens que fan origen -> destinació a partir d'ara (o tot el dia, si és un altre dia)."""
+async def find_trips(
+    origin: str, destination: str, day: date | None = None, after: time | None = None, limit: int = TRIP_RESULTS
+) -> list[TripOptionOut]:
+    """Trens que fan origen -> destinació.
+
+    Sense dia ni hora: d'avui, a partir d'ara (i els que han de sortir fa poc però van tard).
+    Amb dia i/o hora, com al web de Renfe: els d'aquell dia a partir d'aquella hora (o de les 00:00).
+    """
     now = now_local()
     today = now.date()
     day = day or today
-    if day != today:
-        rows = await trajectes_repo.find_trips(origin, destination, day, 0, limit)
+    from_now = day == today and after is None
+    if from_now:
+        start = max(now.hour * 3600 + now.minute * 60 + now.second - LOOKBACK_S, 0)
     else:
-        seconds_now = now.hour * 3600 + now.minute * 60 + now.second
-        after = max(seconds_now - LOOKBACK_S, 0)
-        # Els trens de matinada del servei d'ahir tenen hores de més de 24:00 ("24:40")
-        rows = await trajectes_repo.find_trips(origin, destination, today - timedelta(days=1), after + DAY_S, limit)
-        rows += await trajectes_repo.find_trips(origin, destination, today, after, limit)
+        start = after.hour * 3600 + after.minute * 60 if after else 0
+
+    # Els trens de matinada del servei del dia abans tenen hores de més de 24:00 ("24:40")
+    rows = await trajectes_repo.find_trips(origin, destination, day - timedelta(days=1), start + DAY_S, limit)
+    rows += await trajectes_repo.find_trips(origin, destination, day, start, limit)
 
     states = await trajectes_repo.live_states([r.trip_id for r in rows])
     options = [trip_option(r, states.get(r.trip_id)) for r in rows]
-    if day == today:
+    if from_now:
         options = [o for o in options if still_to_leave(o, now)]
     options.sort(key=lambda o: o.departure_at)
     return options[:limit]

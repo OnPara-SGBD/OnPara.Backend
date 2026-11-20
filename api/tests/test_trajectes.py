@@ -131,6 +131,25 @@ def test_trips_of_another_day_start_at_midnight(client, fake_trips, fake_users):
     assert (date(2026, 11, 20), 0) in fake_trips
 
 
+def test_trips_from_a_chosen_day_and_hour(client, fake_trips, fake_users):
+    # Com al web de Renfe: dia 20 a partir de les 08:30
+    fake_users.add("demo", "x")
+    client.get("/trips", params={"from": "79300", "to": "71801", "date": "2026-11-20", "after": "08:30"})
+    assert (date(2026, 11, 20), 8 * 3600 + 30 * 60) in fake_trips
+    assert (date(2026, 11, 19), 8 * 3600 + 30 * 60 + 24 * 3600) in fake_trips  # matinada del servei d'abans
+
+
+def test_trips_today_from_an_earlier_hour_include_trains_that_have_left(client, fake_trips, fake_users):
+    # Són les 08:10, però vull veure els de les 07:00: també surt el de les 07:35, que ja ha marxat
+    fake_users.add("demo", "x")
+    body = client.get("/trips", params={"from": "79300", "to": "71801", "after": "07:00"}).json()
+    assert [t["trip_id"] for t in body] == ["t0735", "t0805", "t0835", "t0905"]
+
+
+def test_trips_hour_must_be_valid(client, fake_trips, fake_users):
+    assert client.get("/trips", params={"from": "79300", "to": "71801", "after": "25:99"}).status_code == 422
+
+
 def test_visitors_can_search_trips_without_an_account(client, fake_trips, fake_users, monkeypatch):
     from app.config import settings
 

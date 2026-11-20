@@ -10,7 +10,7 @@
 Cada endpoint crida el servei del bloc (app/services/trajectes.py).
 """
 
-from datetime import date
+from datetime import date, time
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -57,16 +57,19 @@ async def recent_trips(user: UserDep) -> list[RecentSearchOut]:
     return await service.recent_searches(user.id)
 
 
-@router.get("/trips", summary="Trens que fan un trajecte a partir d'ara (RF-05)")
+@router.get("/trips", summary="Trens que fan un trajecte, a partir d'ara o del dia i l'hora que triïs (RF-05)")
 async def find_trips(
     origin: Annotated[str, Query(alias="from", min_length=1, max_length=50, description="stop_id de l'origen")],
     destination: Annotated[str, Query(alias="to", min_length=1, max_length=50, description="stop_id de la destinació")],
     user: Annotated[CurrentUser | None, Depends(optional_user)],
     day: Annotated[date | None, Query(alias="date", description="Un altre dia (per defecte, avui a partir d'ara)")] = None,
+    after: Annotated[
+        time | None, Query(description="Trens que surten a partir d'aquesta hora, HH:MM (per defecte, ara)")
+    ] = None,
 ) -> list[TripOptionOut]:
     if origin == destination:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "L'origen i la destinació són la mateixa estació.")
-    trips = await service.find_trips(origin, destination, day)
+    trips = await service.find_trips(origin, destination, day, after)
     if user is not None:
         await service.remember_search(user.id, origin, destination)
     return trips
