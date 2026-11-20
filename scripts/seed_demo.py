@@ -8,7 +8,9 @@ format de db/redis/KEYS.md. Totes les dades porten el prefix "demo-".
     docker compose exec api python scripts/seed_demo.py --esborrar # només les esborra
 
 Cada vegada que l'executes esborra les dades de prova anteriors i les torna a
-crear amb l'hora actual. L'estat en directe dels trens caduca al cap de 2 hores
+crear amb l'hora actual. Els usuaris de prova es conserven (només se'n
+esborren les dades): així el seu id no canvia i les sessions obertes a l'app
+continuen valent. --esborrar sí que els esborra. L'estat en directe dels trens caduca al cap de 2 hores
 (com les dades reals): si desapareix, torna-la a executar.
 
 Usuaris (contrasenya de tots: onpara123): demo, jordi, marta, pau i admin.
@@ -24,6 +26,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import psycopg
+from psycopg import sql
 import redis
 from argon2 import PasswordHasher
 
@@ -109,7 +112,7 @@ def iso(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def clean(pg: psycopg.Connection, r: redis.Redis) -> None:
+def clean(pg: psycopg.Connection, r: redis.Redis, keep_users: bool = True) -> None:
     names = [u for u, _ in USERS]
     with pg.cursor() as cur:
         cur.execute("SELECT id FROM reports WHERE trip_id LIKE 'demo-%'")
@@ -118,8 +121,26 @@ def clean(pg: psycopg.Connection, r: redis.Redis) -> None:
         user_ids = [row[0] for row in cur.fetchall()]
         cur.execute("SELECT id FROM tickets WHERE user_id = ANY(%s)", (user_ids,))
         ticket_ids = [str(row[0]) for row in cur.fetchall()]
-        # Esborrar els usuaris esborra en cascada els seus trajectes, check-ins, reports i vots
-        cur.execute("DELETE FROM users WHERE lower(username) = ANY(%s)", (names,))
+        if keep_users:
+            # Les dades dels usuaris de prova, però no els usuaris: el seu id no canvia i els tokens de
+            # l'app continuen valent. Es busquen totes les taules que apunten a users (també les que
+            # hi afegeixi qualsevol bloc), i com que són ON DELETE CASCADE l'ordre no importa.
+            cur.execute(
+                """
+                SELECT c.conrelid::regclass::text, a.attname
+                  FROM pg_constraint c
+                  JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey)
+                 WHERE c.contype = 'f' AND c.confrelid = 'users'::regclass
+                """
+            )
+            for table, column in cur.fetchall():
+                cur.execute(
+                    sql.SQL("DELETE FROM {} WHERE {} = ANY(%s)").format(sql.Identifier(table), sql.Identifier(column)),
+                    (user_ids,),
+                )
+        else:
+            # Esborrar els usuaris esborra en cascada els seus trajectes, check-ins, reports i vots
+            cur.execute("DELETE FROM users WHERE lower(username) = ANY(%s)", (names,))
         cur.execute("DELETE FROM reports WHERE trip_id LIKE 'demo-%'")
         cur.execute("DELETE FROM stop_delays WHERE trip_id LIKE 'demo-%'")
         cur.execute("DELETE FROM trips WHERE trip_id LIKE 'demo-%'")  # i els seus stop_times
@@ -300,13 +321,23 @@ def seed(pg: psycopg.Connection, r: redis.Redis) -> None:
         now_starts = add_now_trains(cur, now)
 
         # --- Usuaris (bloc 4) ------------------------------------------------
+        # Si ja existeixen (clean() els conserva), es reaprofiten amb el mateix id
         user_id: dict[str, int] = {}
         for username, role in USERS:
-            cur.execute(
-                "INSERT INTO users (username, password_hash, role) VALUES (%s, %s, %s) RETURNING id",
-                (username, hasher.hash(PASSWORD), role),
-            )
-            user_id[username] = cur.fetchone()[0]
+            cur.execute("SELECT id FROM users WHERE lower(username) = %s", (username,))
+            existing = cur.fetchone()
+            if existing:
+                cur.execute(
+                    "UPDATE users SET password_hash = %s, role = %s, blocked = false WHERE id = %s",
+                    (hasher.hash(PASSWORD), role, existing[0]),
+                )
+                user_id[username] = existing[0]
+            else:
+                cur.execute(
+                    "INSERT INTO users (username, password_hash, role) VALUES (%s, %s, %s) RETURNING id",
+                    (username, hasher.hash(PASSWORD), role),
+                )
+                user_id[username] = cur.fetchone()[0]
 
         # --- Cartera (bloc 2) ------------------------------------------------
         cur.executemany(
@@ -546,8 +577,9 @@ def seed(pg: psycopg.Connection, r: redis.Redis) -> None:
 
 def main() -> None:
     with psycopg.connect(DATABASE_URL) as pg, redis.Redis.from_url(REDIS_URL, decode_responses=True) as r:
-        clean(pg, r)
-        if "--esborrar" in sys.argv:
+        erase = "--esborrar" in sys.argv
+        clean(pg, r, keep_users=not erase)
+        if erase:
             print("Dades de prova esborrades.")
             return
         seed(pg, r)
