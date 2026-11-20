@@ -3,6 +3,8 @@
 Claus de Redis del bloc (vegeu db/redis/KEYS.md):
 - station:{stop_id} i l'índex idx:stations (Redis Search): cerca d'estacions (RF-04)
 - user:{user_id}:searches (Sorted Set): trajectes consultats sense guardar (RF-10)
+- stations:popular (Sorted Set): quantes vegades s'ha buscat cada estació (RF-04)
+- user:{user_id}:counted:{origen}>{destí} (String amb TTL): per comptar cada cerca un sol cop
 - train:{trip_id} (Hash, l'escriu el bloc 1): només es llegeix, per al retard en directe
 
 Taules de PostgreSQL: stations, routes, trips, stop_times, calendar, calendar_dates
@@ -26,6 +28,8 @@ STATION_PREFIX = "station:"
 STATION_INDEX = "idx:stations"
 SEARCHES_KEEP = 5               # trajectes consultats que es recorden per usuari
 SEARCHES_TTL = 30 * 24 * 3600   # i durant quant de temps (30 dies sense consultar res)
+POPULAR_KEY = "stations:popular"
+COUNTED_TTL = 6 * 3600          # la mateixa cerca del mateix usuari compta un cop cada 6 h
 
 
 # --- Redis Search: estacions (RF-04) -------------------------------------------------
@@ -63,6 +67,58 @@ async def search_stations(query: str, limit: int) -> list[dict[str, str]]:
     return [
         {"stop_id": doc.stop_id, "name": doc.name, "lines": getattr(doc, "lines", "")}
         for doc in result.docs
+    ]
+
+
+async def near_stations(lat: float, lon: float, km: float, limit: int) -> list[dict[str, str]]:
+    """Estacions a menys de km quilòmetres, de la més propera a la més llunyana.
+
+    FT.AGGREGATE idx:stations "@loc:[lon lat km km]" LOAD 3 @stop_id @name @lines
+        APPLY "geodistance(@loc, lon, lat)" AS dist SORTBY 2 @dist ASC LIMIT 0 limit
+    El filtre @loc fa servir el camp GEO de l'índex; geodistance dona els metres fins a cadascuna.
+    """
+    await ensure_station_index()
+    raw = await redis.execute_command(
+        "FT.AGGREGATE", STATION_INDEX, f"@loc:[{lon} {lat} {km} km]",
+        "LOAD", "4", "@stop_id", "@name", "@lines", "@loc",
+        "APPLY", f"geodistance(@loc, {lon}, {lat})", "AS", "dist",
+        "SORTBY", "2", "@dist", "ASC",
+        "LIMIT", "0", str(limit),
+    )
+    # Amb RESP3 (el client de l'API) arriba un diccionari; amb RESP2, una llista [total, [camp, valor...], ...]
+    if isinstance(raw, dict):
+        items = [r.get("extra_attributes", {}) for r in raw.get("results", [])]
+    else:
+        items = [dict(zip(item[::2], item[1::2], strict=True)) for item in raw[1:]]
+    return [{k: fields.get(k, "") for k in ("stop_id", "name", "lines", "dist")} for fields in items]
+
+
+async def count_search(user_id: int, origin: str, destination: str) -> None:
+    """Suma un punt a l'origen i a la destinació a stations:popular (ZINCRBY).
+
+    La pantalla torna a demanar els trens cada 30 s: SET NX amb TTL fa que la mateixa cerca
+    del mateix usuari només compti una vegada cada 6 hores.
+    """
+    if await redis.set(f"user:{user_id}:counted:{origin}>{destination}", 1, nx=True, ex=COUNTED_TTL):
+        async with redis.pipeline(transaction=True) as pipe:
+            pipe.zincrby(POPULAR_KEY, 1, origin)
+            pipe.zincrby(POPULAR_KEY, 1, destination)
+            await pipe.execute()
+
+
+async def popular_stations(limit: int) -> list[dict[str, str]]:
+    """Les estacions més buscades: ZREVRANGE stations:popular i el nom de cadascuna (HMGET), en un pipeline."""
+    ranked = await redis.zrevrange(POPULAR_KEY, 0, limit - 1, withscores=True)
+    if not ranked:
+        return []
+    async with redis.pipeline(transaction=False) as pipe:
+        for stop_id, _ in ranked:
+            pipe.hmget(f"{STATION_PREFIX}{stop_id}", "name", "lines")
+        details = await pipe.execute()
+    return [
+        {"stop_id": stop_id, "name": name, "lines": lines or "", "searches": str(int(score))}
+        for (stop_id, score), (name, lines) in zip(ranked, details, strict=True)
+        if name  # una estació que ja no és a l'horari
     ]
 
 

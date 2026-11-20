@@ -1,6 +1,8 @@
 """Bloc 2 · Horaris, trajectes i cartera: endpoints de l'API.
 
 - GET    /stations?q=            cerca d'estacions tolerant a errors (RF-04)
+- GET    /stations/near          estacions a prop d'on ets (RF-04)
+- GET    /stations/popular       les estacions més buscades (RF-04)
 - GET    /trips?from=&to=        trens que fan un trajecte a partir d'ara (RF-05)
 - GET    /trips/next             el proper tren disponible, si la cerca surt buida (RF-05)
 - GET    /trips/recent           trajectes que he consultat sense guardar (RF-10)
@@ -23,7 +25,17 @@ from app.auth import CurrentUser, current_user
 from app.config import settings
 from app.repositories.trajectes_repo import TicketExists
 from app.repositories import trajectes_repo
-from app.schemas.trajectes import RecentSearchOut, StationOut, StationRef, TicketIn, TicketOut, TicketScanOut, TripOptionOut
+from app.schemas.trajectes import (
+    RecentSearchOut,
+    StationNearOut,
+    StationOut,
+    StationPopularOut,
+    StationRef,
+    TicketIn,
+    TicketOut,
+    TicketScanOut,
+    TripOptionOut,
+)
 from app.services import ocr
 from app.services import trajectes as service
 
@@ -48,6 +60,19 @@ async def optional_user(
         return await current_user(None)  # usuari demo, en desenvolupament
     except HTTPException:
         return None
+
+
+@router.get("/stations/near", summary="Estacions a prop d'on ets, la més propera primer (RF-04)")
+async def near_stations(
+    lat: Annotated[float, Query(ge=-90, le=90, description="Latitud, del GPS del mòbil")],
+    lon: Annotated[float, Query(ge=-180, le=180, description="Longitud")],
+) -> list[StationNearOut]:
+    return await service.near_stations(lat, lon)
+
+
+@router.get("/stations/popular", summary="Les estacions que més busquen els usuaris (RF-04)")
+async def popular_stations() -> list[StationPopularOut]:
+    return await service.popular_stations()
 
 
 @router.get("/stations", summary="Buscar estacions, encara que estigui mal escrit (RF-04)")

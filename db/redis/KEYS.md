@@ -26,6 +26,8 @@ Totes les claus que fa servir OnPara, qui les escriu i quins camps tenen. Això 
 | `idx:stations` | Índex de Redis Search | Bloc 2 (`load_gtfs.py` o l'API, si no existeix) | Bloc 2 (`GET /stations`) | No |
 | `horari:versio` | String | Bloc 2 (`load_gtfs.py`) | Bloc 2 | No |
 | `user:{user_id}:searches` | Sorted Set | Bloc 2 (`GET /trips`) | Bloc 2 (`GET /trips/recent`) | 30 dies sense consultar res |
+| `stations:popular` | Sorted Set | Bloc 2 (`GET /trips`) | Bloc 2 (`GET /stations/popular`) | No |
+| `user:{user_id}:counted:{origen}>{destí}` | String | Bloc 2 (`GET /trips`) | Bloc 2 | 6 h |
 | `capo:bench` | Sorted Set | Bloc 4 (pantalla "Sota el capó") | Bloc 4 | Només dura la comparació amb PostgreSQL |
 | `ts:delay:{trip_id}` | Time Series | Bloc 4 (`workers/history.py`) | Bloc 4 (estadístiques, rànquing de trens amb `TS.MRANGE`, previsió) | Retenció de 90 dies |
 
@@ -143,6 +145,18 @@ SHA-256 del darrer fitxer GTFS de Renfe carregat. Si el fitxer d'avui és igual,
 ### `user:{user_id}:searches` · Sorted Set · trajectes consultats (RF-10)
 
 Membre `{origen}>{destinació}` (dos `stop_id`, p. ex. `79300>71801`), puntuació = hora de la consulta en mil·lisegons Unix. Cada `GET /trips` fa `ZADD` i `ZREMRANGEBYRANK` per quedar-se només els 5 més nous. És la secció "Trajectes que consultes" de la Cartera: no cal que durin, per això són a Redis i no a PostgreSQL.
+
+### `stations:popular` · Sorted Set · estacions més buscades (RF-04)
+
+Membre `stop_id`, puntuació = quantes vegades s'ha buscat com a origen o destinació. Cada cerca d'un usuari amb sessió fa `ZINCRBY` a les dues estacions; `GET /stations/popular` fa `ZREVRANGE ... WITHSCORES` i agafa el nom de cada estació de `station:{stop_id}` (`HMGET`, en un pipeline). Surten al camp d'estació quan encara no s'ha escrit res.
+
+### `user:{user_id}:counted:{origen}>{destí}` · String · per comptar cada cerca un sol cop
+
+La pantalla torna a demanar els trens cada 30 s. `SET ... NX EX 21600`: només si la clau no existia es fa el `ZINCRBY` de `stations:popular`, així una mateixa cerca compta un cop cada 6 hores.
+
+### Estacions a prop (RF-04): sense clau pròpia
+
+`GET /stations/near` fa servir el camp GEO `loc` de l'índex `idx:stations`: `FT.AGGREGATE idx:stations "@loc:[lon lat 15 km]" LOAD 4 @stop_id @name @lines @loc APPLY "geodistance(@loc, lon, lat)" AS dist SORTBY 2 @dist ASC LIMIT 0 10`.
 
 ### `ts:delay:{trip_id}` · Time Series · històric de retards d'un tren (RF-37)
 

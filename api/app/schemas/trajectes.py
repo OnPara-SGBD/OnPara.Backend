@@ -17,6 +17,14 @@ class StationOut(BaseModel):
     lines: list[str] = Field(description="Línies que hi paren", examples=[["R11", "R2"]])
 
 
+class StationNearOut(StationOut):
+    distance_m: int = Field(description="Metres fins a l'estació, en línia recta")
+
+
+class StationPopularOut(StationOut):
+    searches: int = Field(description="Quantes vegades l'han buscada els usuaris")
+
+
 class StationRef(BaseModel):
     stop_id: str
     name: str

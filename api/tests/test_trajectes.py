@@ -61,6 +61,39 @@ def test_stations_endpoint_needs_text(client):
     assert client.get("/stations", params={"q": ""}).status_code == 422
 
 
+def test_near_stations_closest_first_and_real_ones_win(client, monkeypatch):
+    asked = []
+
+    async def near(lat, lon, km, limit):
+        asked.append((lat, lon, km))
+        return [
+            {"stop_id": "demo-girona", "name": "Girona", "lines": "R11", "dist": "256.87"},
+            {"stop_id": "79300", "name": "Girona", "lines": "R11,RG1", "dist": "263"},
+            {"stop_id": "79205", "name": "Fornells de la Selva", "lines": "R11", "dist": "5071.3"},
+        ]
+
+    monkeypatch.setattr(trajectes_repo, "near_stations", near)
+    body = client.get("/stations/near", params={"lat": 41.98, "lon": 2.82}).json()
+    # La Girona de prova (demo-) no surt perquè n'hi ha una de real amb el mateix nom
+    assert [(s["stop_id"], s["distance_m"]) for s in body] == [("79300", 263), ("79205", 5071)]
+    assert body[0]["lines"] == ["R11", "RG1"]
+    assert asked == [(41.98, 2.82, 15)]
+
+
+def test_near_stations_needs_valid_coordinates(client):
+    assert client.get("/stations/near", params={"lat": 120, "lon": 2}).status_code == 422
+
+
+def test_popular_stations(client, monkeypatch):
+    async def popular(limit):
+        return [{"stop_id": "71801", "name": "Barcelona-Sants", "lines": "R11,R2", "searches": "12"}]
+
+    monkeypatch.setattr(trajectes_repo, "popular_stations", popular)
+    assert client.get("/stations/popular").json() == [
+        {"stop_id": "71801", "name": "Barcelona-Sants", "lines": ["R11", "R2"], "searches": 12}
+    ]
+
+
 # --- Trens d'un trajecte (RF-05) -------------------------------------------------
 
 def test_hhmm_handles_gtfs_hours_after_midnight():
@@ -99,9 +132,13 @@ def fake_trips(monkeypatch):
     async def remember(user_id, origin, destination):
         calls.append(("search", user_id, origin, destination))
 
+    async def count(user_id, origin, destination):
+        calls.append(("search", "popular", origin, destination))
+
     monkeypatch.setattr(trajectes_repo, "find_trips", find)
     monkeypatch.setattr(trajectes_repo, "live_states", live)
     monkeypatch.setattr(trajectes_repo, "add_recent_search", remember)
+    monkeypatch.setattr(trajectes_repo, "count_search", count)
     monkeypatch.setattr(service, "now_local", lambda: NOW)
     return calls
 
@@ -134,6 +171,7 @@ def test_trips_are_remembered_for_the_user(client, fake_trips, fake_users):
     fake_users.add("demo", "x")
     client.get("/trips", params={"from": "79300", "to": "71801"})
     assert ("search", 1, "79300", "71801") in fake_trips
+    assert ("search", "popular", "79300", "71801") in fake_trips  # i compta per a les més buscades
 
 
 def test_trips_of_another_day_start_at_midnight(client, fake_trips, fake_users):

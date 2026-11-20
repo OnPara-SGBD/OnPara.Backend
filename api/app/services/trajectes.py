@@ -19,6 +19,8 @@ from app.repositories import trajectes_repo
 from app.repositories.trajectes_repo import TripRow
 from app.schemas.trajectes import (
     LiveOut,
+    StationNearOut,
+    StationPopularOut,
     RecentSearchOut,
     StationOut,
     StationRef,
@@ -78,6 +80,37 @@ async def search_stations(text: str) -> list[StationOut]:
     return [
         StationOut(stop_id=d["stop_id"], name=d["name"], lines=[x for x in d["lines"].split(",") if x])
         for d in docs
+    ]
+
+
+NEAR_KM = 15        # fins a quina distància es busquen estacions a prop
+NEAR_RESULTS = 5
+POPULAR_RESULTS = 6
+
+
+def _lines(value: str) -> list[str]:
+    return [x for x in value.split(",") if x]
+
+
+def _prefer_real(stations: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Si una estació de prova (demo-) té el mateix nom que una de real, es mostra només la real."""
+    real = {s["name"] for s in stations if not s["stop_id"].startswith("demo-")}
+    return [s for s in stations if not (s["stop_id"].startswith("demo-") and s["name"] in real)]
+
+
+async def near_stations(lat: float, lon: float) -> list[StationNearOut]:
+    rows = await trajectes_repo.near_stations(lat, lon, NEAR_KM, NEAR_RESULTS * 2)
+    return [
+        StationNearOut(stop_id=r["stop_id"], name=r["name"], lines=_lines(r["lines"]), distance_m=round(float(r["dist"])))
+        for r in _prefer_real(rows)[:NEAR_RESULTS]
+    ]
+
+
+async def popular_stations() -> list[StationPopularOut]:
+    rows = await trajectes_repo.popular_stations(POPULAR_RESULTS)
+    return [
+        StationPopularOut(stop_id=r["stop_id"], name=r["name"], lines=_lines(r["lines"]), searches=int(r["searches"]))
+        for r in rows
     ]
 
 
@@ -183,6 +216,7 @@ async def next_trip(origin: str, destination: str, day: date | None = None, afte
 
 async def remember_search(user_id: int, origin: str, destination: str) -> None:
     await trajectes_repo.add_recent_search(user_id, origin, destination)
+    await trajectes_repo.count_search(user_id, origin, destination)
 
 
 async def recent_searches(user_id: int) -> list[RecentSearchOut]:
