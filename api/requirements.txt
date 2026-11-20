@@ -6,3 +6,6 @@ pydantic-settings==2.16.2
 pyjwt==2.15.1
 cryptography==50.0.2   # per comprovar la signatura (RS256) dels tokens de Google
 argon2-cffi==25.1.0
+python-multipart==0.0.34   # per rebre la foto del bitllet (RF-08)
+pytesseract==0.3.13        # OCR del bitllet amb Tesseract (RF-08, RT-09)
+pillow==13.0.0

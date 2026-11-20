@@ -75,6 +75,13 @@ async def get_station_names(stop_ids: list[str]) -> dict[str, str]:
     return {stop_id: name for stop_id, name in rows}
 
 
+async def all_stations() -> list[tuple[str, str]]:
+    """Totes les estacions de l'horari de Renfe (sense les de prova), per reconèixer-les en un bitllet (RF-08)."""
+    async with pool.connection(timeout=3) as conn:
+        cur = await conn.execute("SELECT stop_id, name FROM stations WHERE stop_id NOT LIKE 'demo-%' ORDER BY name")
+        return [(stop_id, name) for stop_id, name in await cur.fetchall()]
+
+
 # --- PostgreSQL: trens que fan un trajecte (RF-05) ------------------------------------
 
 @dataclass(frozen=True)

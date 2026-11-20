@@ -6,6 +6,7 @@
 - GET    /tickets                la meva cartera: avui, propers i anteriors (RF-06, RF-09)
 - POST   /tickets                guardar un tren a la cartera (RF-06)
 - DELETE /tickets/{ticket_id}    treure'l de la cartera
+- POST   /tickets/scan           llegir l'origen, la destinació i l'hora d'una foto del bitllet (RF-08)
 
 Cada endpoint crida el servei del bloc (app/services/trajectes.py).
 """
@@ -13,13 +14,16 @@ Cada endpoint crida el servei del bloc (app/services/trajectes.py).
 from datetime import date, time
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.auth import CurrentUser, current_user
 from app.config import settings
 from app.repositories.trajectes_repo import TicketExists
-from app.schemas.trajectes import RecentSearchOut, StationOut, TicketIn, TicketOut, TripOptionOut
+from app.repositories import trajectes_repo
+from app.schemas.trajectes import RecentSearchOut, StationOut, StationRef, TicketIn, TicketOut, TicketScanOut, TripOptionOut
+from app.services import ocr
 from app.services import trajectes as service
 
 router = APIRouter(tags=["Bloc 2 · Horaris, trajectes i cartera"])
@@ -98,6 +102,35 @@ async def add_ticket(body: TicketIn, user: UserDep) -> TicketOut:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Aquest tren no fa aquest trajecte.") from None
     except TicketExists:
         raise HTTPException(status.HTTP_409_CONFLICT, "Aquest tren ja és a la teva cartera.") from None
+
+
+@router.post(
+    "/tickets/scan",
+    summary="Escanejar un bitllet: origen, destinació, dia i hora (RF-08)",
+    responses={
+        413: {"description": "La foto fa més de 8 MB"},
+        415: {"description": "No és una imatge"},
+        503: {"description": "El servidor no té Tesseract instal·lat"},
+    },
+)
+async def scan_ticket(user: UserDep, photo: Annotated[UploadFile, File(description="Foto del bitllet")]) -> TicketScanOut:
+    data = await photo.read(ocr.MAX_IMAGE_BYTES + 1)
+    if len(data) > ocr.MAX_IMAGE_BYTES:
+        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "La foto és massa gran (màxim 8 MB).")
+    try:
+        # Tesseract tarda uns segons i no és async: es fa en un fil a part per no aturar l'API
+        text = await run_in_threadpool(ocr.read_image, data)
+    except ocr.UnreadableImage:
+        raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "Aquest fitxer no és una foto.") from None
+    except (ImportError, OSError, RuntimeError):  # sense Tesseract o sense els idiomes
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "L'escàner no està disponible ara mateix.") from None
+    scan = ocr.parse_ticket(text, await trajectes_repo.all_stations())
+    return TicketScanOut(
+        origin=StationRef(stop_id=scan.origin[0], name=scan.origin[1]) if scan.origin else None,
+        destination=StationRef(stop_id=scan.destination[0], name=scan.destination[1]) if scan.destination else None,
+        service_date=scan.day,
+        departure=scan.departure.strftime("%H:%M") if scan.departure else None,
+    )
 
 
 @router.delete(

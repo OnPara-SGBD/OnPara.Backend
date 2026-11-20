@@ -289,7 +289,7 @@ async def add_ticket(user_id: int, data: TicketIn) -> TicketOut:
         raise TripNotFound(data.trip_id)
     service_date = data.service_date or now_local().date()
     ticket_id = await trajectes_repo.create_ticket(
-        user_id, data.trip_id, service_date, data.origin_stop_id, data.destination_stop_id
+        user_id, data.trip_id, service_date, data.origin_stop_id, data.destination_stop_id, data.source
     )
     return await get_ticket(user_id, ticket_id)
 
