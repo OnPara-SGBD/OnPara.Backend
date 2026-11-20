@@ -121,6 +121,23 @@ services:
       postgres:
         condition: service_healthy
 
+  # Bloc 2 · Worker d'avisos (RF-07): reminders:due -> "el teu tren surt d'aquí 15 min" per
+  # Pub/Sub (user:{id}:avisos) i a la llista avisos:{id}. Després de canviar-ne el codi: docker compose restart reminders
+  reminders:
+    build: ./ingest
+    command: ["python", "-u", "-m", "workers.reminders"]
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      DATABASE_URL: postgresql://${POSTGRES_USER:-onpara}:${POSTGRES_PASSWORD:-onpara}@postgres:5432/${POSTGRES_DB:-onpara}
+    volumes:
+      - ./ingest:/code
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+
   # Bloc 4 · Worker de reputació: stream:reports -> comprova cada report i actualitza
   # la reputació (RF-24 a RF-27). Després de canviar-ne el codi: docker compose restart reputation
   reputation:
