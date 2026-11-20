@@ -108,7 +108,11 @@ def no_habituals_nor_reminders(monkeypatch):
     async def cancel(ticket_id):
         scheduled.append(("cancel", ticket_id))
 
+    async def done(user_id, day):
+        return True  # avui ja s'han posat a la cartera
+
     monkeypatch.setattr(trajectes_repo, "pending_habituals", pending)
+    monkeypatch.setattr(trajectes_repo, "habituals_done", done)
     monkeypatch.setattr(trajectes_repo, "schedule_reminder", schedule)
     monkeypatch.setattr(trajectes_repo, "cancel_reminder", cancel)
     return scheduled

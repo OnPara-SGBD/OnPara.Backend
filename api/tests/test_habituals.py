@@ -29,7 +29,7 @@ def _habitual(id_=1, departure="08:05", weekdays=(0, 1, 2, 3, 4), remind=15):
 def db(monkeypatch, fake_users):
     """Un horari amb trens a les 07:35, 08:05 i 08:35 cada dia feiner (el cap de setmana no n'hi ha)."""
     fake_users.add("demo", "x")
-    state = {"habituals": [], "pending": {}, "days": [], "tickets": [], "reminders": []}
+    state = {"habituals": [], "pending": {}, "days": [], "tickets": [], "reminders": [], "done": set()}
 
     async def find(origin, destination, day, after_s, limit):
         if day.weekday() >= 5:
@@ -80,12 +80,19 @@ def db(monkeypatch, fake_users):
     async def cancel(ticket_id):
         state["reminders"].append(("cancel", ticket_id))
 
+    async def done(user_id, day):
+        return (user_id, day) in state["done"]
+
+    async def mark_done(user_id, day):
+        state["done"].add((user_id, day))
+
     for name, fn in [("find_trips", find), ("live_states", live), ("pending_habituals", pending),
                      ("mark_habitual_day", mark), ("create_habitual_ticket", create_ticket),
                      ("schedule_reminder", schedule), ("create_habitual", create_habitual),
                      ("list_habituals", list_habituals), ("delete_habitual", delete_habitual),
                      ("get_habitual", get_habitual), ("update_habitual", update_habitual),
-                     ("habitual_tickets_from", habitual_tickets), ("cancel_reminder", cancel)]:
+                     ("habitual_tickets_from", habitual_tickets), ("cancel_reminder", cancel),
+                     ("habituals_done", done), ("mark_habituals_done", mark_done)]:
         monkeypatch.setattr(trajectes_repo, name, fn)
     monkeypatch.setattr(service, "now_local", lambda: NOW)
     return state
@@ -234,3 +241,39 @@ def test_edit_needs_a_train_on_the_new_days(client, db):
 def test_edit_someone_elses_habitual(client, db):
     assert client.patch("/habituals/99", json={"remind_min": 5}).status_code == 404
     assert client.patch("/habituals/7", json={"departure": "09:00"}).status_code == 422  # l'hora no es pot canviar
+
+
+# --- Un sol cop al dia i el job ----------------------------------------------------------
+
+def test_only_once_a_day_unless_forced(db):
+    import asyncio
+
+    db["pending"] = {TODAY: [_habitual()]}
+    asyncio.run(service.materialize_habituals(1))
+    assert (1, TODAY) in db["done"]
+    db["pending"] = {TODAY: [_habitual(2, "08:35")]}  # un de nou, però ja s'ha fet avui
+    asyncio.run(service.materialize_habituals(1))
+    assert len(db["tickets"]) == 1
+    asyncio.run(service.materialize_habituals(1, force=True))  # quan es crea o es canvia un habitual
+    assert len(db["tickets"]) == 2
+
+
+def test_the_job_does_every_user_and_survives_errors(db, monkeypatch):
+    import asyncio
+
+    from app.jobs import habituals as job
+
+    seen = []
+
+    async def users():
+        return [1, 2, 3]
+
+    async def materialize(user_id, force=False):
+        seen.append(user_id)
+        if user_id == 2:
+            raise RuntimeError("dades estranyes")
+
+    monkeypatch.setattr(trajectes_repo, "users_with_habituals", users)
+    monkeypatch.setattr(service, "materialize_habituals", materialize)
+    assert asyncio.run(job.run_once()) == 3
+    assert seen == [1, 2, 3]  # el 2 falla, però el 3 es fa igualment

@@ -32,6 +32,7 @@ Totes les claus que fa servir OnPara, qui les escriu i quins camps tenen. Això 
 | `reminders:due` | Sorted Set | Bloc 2 (API, en guardar un tren a la cartera) | Bloc 2 (`workers/reminders.py`) | No, se'n treu cada avís quan s'envia |
 | `avisos:{user_id}` | List | Bloc 2 (`workers/reminders.py`) | Bloc 2 (`GET /avisos`) | 2 dies |
 | Canal `user:{user_id}:avisos` | Pub/Sub | Bloc 2 (`workers/reminders.py`) | Bloc 2 (WebSocket `/ws/avisos`) | — |
+| `user:{user_id}:habituals:{dia}` | String | Bloc 2 (`app.jobs.habituals` i la Cartera) | Bloc 2 | 36 h |
 | `capo:bench` | Sorted Set | Bloc 4 (pantalla "Sota el capó") | Bloc 4 | Només dura la comparació amb PostgreSQL |
 | `ts:delay:{trip_id}` | Time Series | Bloc 4 (`workers/history.py`) | Bloc 4 (estadístiques, rànquing de trens amb `TS.MRANGE`, previsió) | Retenció de 90 dies |
 
@@ -177,6 +178,10 @@ JSON de cada avís (`id`, `ticket_id`, `trip_id`, `title`, `body`, `tone`, `crea
 ### Canal `user:{user_id}:avisos` · Pub/Sub
 
 El mateix JSON, publicat al moment amb `PUBLISH`. El WebSocket `/ws/avisos?token=...` de l'API hi fa `SUBSCRIBE` i el reenvia a l'app, que el mostra a dalt de l'Inici i de la Cartera (i com a notificació del navegador, si l'usuari ho permet).
+
+### `user:{user_id}:habituals:{dia}` · String · avui ja s'han posat els habituals a la cartera (RF-07)
+
+El job `app.jobs.habituals` (cada 10 min) i la Cartera (cada 30 s) posen a la cartera el tren d'avui i de demà de cada habitual. La primera vegada del dia ho fan de debò i deixen aquesta marca (`SET ... EX 129600`); les altres només fan `EXISTS` i no toquen PostgreSQL. Quan l'usuari crea o canvia un habitual es fa igualment, sense mirar la marca.
 
 ### Estacions a prop (RF-04): sense clau pròpia
 

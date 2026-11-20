@@ -7,6 +7,7 @@ Claus de Redis del bloc (vegeu db/redis/KEYS.md):
 - cache:trips:{versió}:{origen}:{destí}:{dia} (String amb TTL): memòria cau dels trens d'un dia
 - reminders:due (Sorted Set): avisos programats, puntuació = quan s'ha d'avisar (RF-07)
 - avisos:{user_id} (List): els últims avisos enviats a l'usuari (els escriu ingest/workers/reminders.py)
+- user:{user_id}:habituals:{dia} (String amb TTL): avui ja s'han posat a la cartera els trens dels habituals
 - user:{user_id}:counted:{origen}>{destí} (String amb TTL): per comptar cada cerca un sol cop
 - train:{trip_id} (Hash, l'escriu el bloc 1): només es llegeix, per al retard en directe
 
@@ -611,6 +612,27 @@ async def pending_habituals(user_id: int, day: date) -> list[HabitualRow]:
             {"user": user_id, "day": day},
         )
         return [HabitualRow(*row) for row in await cur.fetchall()]
+
+
+async def users_with_habituals() -> list[int]:
+    await ensure_schema()
+    async with pool.connection(timeout=3) as conn:
+        cur = await conn.execute("SELECT DISTINCT user_id FROM habituals ORDER BY user_id")
+        return [int(row[0]) for row in await cur.fetchall()]
+
+
+def _habituals_done_key(user_id: int, day: date) -> str:
+    return f"user:{user_id}:habituals:{day.isoformat()}"
+
+
+async def habituals_done(user_id: int, day: date) -> bool:
+    """Si avui ja s'han posat a la cartera els trens dels habituals d'aquest usuari (EXISTS)."""
+    return bool(await redis.exists(_habituals_done_key(user_id, day)))
+
+
+async def mark_habituals_done(user_id: int, day: date) -> None:
+    """La marca dura un dia i mig: l'endemà la clau és una altra i es torna a fer."""
+    await redis.set(_habituals_done_key(user_id, day), 1, ex=36 * 3600)
 
 
 async def mark_habitual_day(habitual_id: int, day: date) -> None:

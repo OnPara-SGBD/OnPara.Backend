@@ -439,13 +439,19 @@ async def train_at(origin: str, destination: str, day: date, departure: time) ->
     return None
 
 
-async def materialize_habituals(user_id: int) -> None:
+async def materialize_habituals(user_id: int, force: bool = False) -> None:
     """Posa a la cartera el tren d'avui i el de demà de cada habitual que toqui.
 
     Cada dia d'un habitual es marca a habitual_days encara que aquell dia no hi hagi tren (festius):
     així no es torna a buscar, i si l'usuari treu el bitllet de la cartera no hi torna a aparèixer.
+
+    Es fa un sol cop al dia per usuari (marca user:{id}:habituals:{dia} a Redis): la Cartera es
+    refresca cada 30 s i el job app.jobs.habituals passa cada 10 min, i no cal tornar-ho a mirar.
+    force=True quan l'usuari acaba de crear o canviar un habitual.
     """
     today = now_local().date()
+    if not force and await trajectes_repo.habituals_done(user_id, today):
+        return
     for offset in range(HABITUAL_DAYS_AHEAD + 1):
         day = today + timedelta(days=offset)
         for habitual in await trajectes_repo.pending_habituals(user_id, day):
@@ -457,6 +463,7 @@ async def materialize_habituals(user_id: int) -> None:
                 if ticket_id is not None:
                     await schedule_reminder(ticket_id, train.departure_at, habitual.remind_min)
             await trajectes_repo.mark_habitual_day(habitual.id, day)
+    await trajectes_repo.mark_habituals_done(user_id, today)
 
 
 async def list_habituals(user_id: int) -> list[HabitualOut]:
@@ -479,7 +486,7 @@ async def create_habitual(user_id: int, data: HabitualIn) -> HabitualOut:
     habitual_id = await trajectes_repo.create_habitual(
         user_id, data.origin_stop_id, data.destination_stop_id, data.departure, weekdays, data.remind_min
     )
-    await materialize_habituals(user_id)
+    await materialize_habituals(user_id, force=True)
     created = [h for h in await trajectes_repo.list_habituals(user_id) if h.id == habitual_id]
     return habitual_out(created[0])
 
@@ -506,7 +513,7 @@ async def update_habitual(user_id: int, habitual_id: int, data: HabitualPatch) -
         ):
             await trajectes_repo.cancel_reminder(ticket_id)
             await schedule_reminder(ticket_id, at(service_date, departure_s), remind_min)
-    await materialize_habituals(user_id)
+    await materialize_habituals(user_id, force=True)
     updated = await trajectes_repo.get_habitual(user_id, habitual_id)
     return habitual_out(updated)  # type: ignore[arg-type]
 
