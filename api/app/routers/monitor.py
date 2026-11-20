@@ -2,7 +2,8 @@
 
 Envia a la pantalla /admin/redis de l'app:
 - {"type": "hello", "services": {...}}         qui és qui (servei de docker-compose -> nom)
-- {"type": "events", "events": [...]}          les ordres que ha rebut Redis, explicades
+- {"type": "events", "events": [...]}          les ordres que ha rebut Redis, una a una (per al mapa)
+- {"type": "stories", "stories": [...]}        les mateixes ordres agrupades en "què ha passat a l'app"
 - {"type": "overview", ...}                    les xifres de cada estructura, cada 2 s
 - {"type": "compare", ...}                     el resultat de "Per què Redis" (quan l'app el demana)
 
@@ -14,6 +15,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import time
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from redis.asyncio import Redis
@@ -22,6 +24,7 @@ from app.config import settings
 from app.repositories import usuaris_repo
 from app.repositories.pg_repo import pool
 from app.services import monitor
+from app.services.monitor_stories import Lookup, StoryBuilder, describe
 from app.services import usuaris as usuaris_service
 
 router = APIRouter()
@@ -35,6 +38,17 @@ COMPARE_SIZES = {10_000, 100_000, 300_000}
 
 async def _usernames(ids: list[int]) -> dict[int, str]:
     return {i: s.username for i, s in (await usuaris_repo.get_user_summaries(ids)).items()}
+
+
+async def _report_author_pg(report_id: str) -> str | None:
+    if not report_id.isdigit():
+        return None
+    async with pool.connection(timeout=3) as conn:
+        cur = await conn.execute(
+            "SELECT u.username FROM reports r JOIN users u ON u.id = r.user_id WHERE r.id = %s", (int(report_id),)
+        )
+        row = await cur.fetchone()
+    return row[0] if row else None
 
 
 @router.websocket("/ws/redis")
@@ -58,6 +72,12 @@ async def redis_monitor_ws(websocket: WebSocket, token: str = "") -> None:
 
     outbox: asyncio.Queue[dict] = asyncio.Queue()
     pending: list[dict] = []
+    builder = StoryBuilder()
+
+    async def report_author(report_id: str) -> str | None:
+        return await side.hget(f"incident:{report_id}", "alias") or await _report_author_pg(report_id)
+
+    lookup = Lookup(usuaris_repo.get_trips_info, _usernames, report_author)
     dropped = 0
     comparing = asyncio.Lock()
 
@@ -80,6 +100,8 @@ async def redis_monitor_ws(websocket: WebSocket, token: str = "") -> None:
                         event = monitor.classify(when, client, argv)
                         if event is None:
                             continue
+                        if client != "redisinsight":
+                            builder.add(event, argv)
                         if len(pending) < MAX_QUEUED:
                             pending.append(monitor.event_dict(event))
                         else:
@@ -98,6 +120,14 @@ async def redis_monitor_ws(websocket: WebSocket, token: str = "") -> None:
                 await outbox.put({"type": "events", "events": pending.copy(), "dropped": dropped})
                 pending.clear()
                 dropped = 0
+            stories = []
+            for items in builder.take_ready(time.time()):
+                try:
+                    stories.append(await describe(items, lookup))
+                except Exception:
+                    log.exception("No s'ha pogut explicar una acció")
+            if stories:
+                await outbox.put({"type": "stories", "stories": stories})
 
     async def send_overview() -> None:
         while True:
