@@ -13,6 +13,10 @@ class Settings(BaseSettings):
     # perquè els altres blocs puguin provar els seus endpoints sense fer login.
     # A la demo s'ha de posar a false (AUTH_DEMO_FALLBACK=false al .env).
     auth_demo_fallback: bool = True
+    # Botó "Prova-la amb el compte de demo" a la pantalla d'entrada (POST /auth/demo)
+    auth_demo_login: bool = True
+    # Client ID d'OAuth de Google per entrar amb Google. Buit: el botó no surt.
+    google_client_id: str = ""
 
     @property
     def cors_origin_list(self) -> list[str]:

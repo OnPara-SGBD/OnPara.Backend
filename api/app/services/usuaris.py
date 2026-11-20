@@ -7,6 +7,9 @@ Sessions: en entrar, l'API retorna un token JWT signat amb JWT_SECRET. L'app
 l'envia a cada petició a la capçalera "Authorization: Bearer <token>".
 """
 
+import asyncio
+import re
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
@@ -43,7 +46,9 @@ def hash_password(password: str) -> str:
     return _hasher.hash(password)
 
 
-def verify_password(password_hash: str, password: str) -> bool:
+def verify_password(password_hash: str | None, password: str) -> bool:
+    if password_hash is None:  # compte creat amb Google: no té contrasenya
+        return False
     try:
         return _hasher.verify(password_hash, password)
     except (VerifyMismatchError, InvalidHashError):
@@ -87,6 +92,102 @@ async def login(username: str, password: str) -> tuple[UserRow, str]:
     if _hasher.check_needs_rehash(user.password_hash):
         await usuaris_repo.update_password_hash(user.id, hash_password(password))
     return user, create_token(user.id)
+
+
+async def demo_login() -> tuple[UserRow, str]:
+    """Botó "Prova-la amb el compte de demo": entra com l'usuari demo de les dades de prova."""
+    if not settings.auth_demo_login:
+        raise InvalidCredentials
+    user = await usuaris_repo.get_user_by_username("demo")
+    if user is None or user.blocked:
+        raise InvalidCredentials
+    return user, create_token(user.id)
+
+
+# --- Entrar amb Google -------------------------------------------------------------
+#
+# L'app mostra el botó de Google (Google Identity Services). Quan l'usuari tria el seu
+# compte, Google li dona a l'app un "ID token": un JWT signat per Google amb l'identificador
+# de l'usuari (sub). L'API en comprova la signatura amb les claus públiques de Google, que el
+# token és per a la nostra app (aud = GOOGLE_CLIENT_ID) i que no ha caducat. De Google només
+# es guarda el sub; el nom que es mostra és un àlies que tria l'usuari (RNF-12).
+
+GOOGLE_CERTS_URL = "https://www.googleapis.com/oauth2/v3/certs"
+GOOGLE_ISSUERS = ("accounts.google.com", "https://accounts.google.com")
+_google_keys = jwt.PyJWKClient(GOOGLE_CERTS_URL, cache_keys=True)
+
+
+class GoogleNotConfigured(Exception):
+    """No hi ha GOOGLE_CLIENT_ID a la configuració."""
+
+
+class InvalidGoogleToken(Exception):
+    """El token de Google no és vàlid, ha caducat o no és per a aquesta app."""
+
+
+@dataclass(frozen=True)
+class GoogleIdentity:
+    sub: str
+    email: str | None
+
+
+def verify_google_token(credential: str) -> GoogleIdentity:
+    """Comprova el token de Google. És bloquejant (la primera vegada baixa les claus de Google)."""
+    try:
+        key = _google_keys.get_signing_key_from_jwt(credential)
+        claims = jwt.decode(credential, key.key, algorithms=["RS256"],
+                            audience=settings.google_client_id, issuer=GOOGLE_ISSUERS)
+    except jwt.PyJWTError as exc:
+        raise InvalidGoogleToken from exc
+    if not claims.get("sub") or claims.get("email_verified") is False:
+        raise InvalidGoogleToken
+    return GoogleIdentity(sub=str(claims["sub"]), email=claims.get("email"))
+
+
+def suggest_username(email: str | None) -> str:
+    """Una proposta d'àlies a partir del correu ("Oriol.Gàllard@gmail.com" -> "oriol.gallard")."""
+    local = (email or "").split("@")[0]
+    ascii_only = unicodedata.normalize("NFKD", local).encode("ascii", "ignore").decode()
+    name = re.sub(r"[^A-Za-z0-9_.-]", "", ascii_only).lower()[:24]
+    return name if len(name) >= 3 else "viatger"
+
+
+@dataclass(frozen=True)
+class GoogleLogin:
+    user: UserRow | None       # None: és la primera vegada i ha de triar un àlies
+    token: str | None
+    suggestion: str | None     # proposta d'àlies si ha de triar-ne un
+
+
+async def login_with_google(credential: str, username: str | None = None) -> GoogleLogin:
+    """Entra amb Google. La primera vegada cal un àlies: sense, retorna una proposta.
+
+    Llança GoogleNotConfigured, InvalidGoogleToken, BlockedUser o UsernameTaken.
+    """
+    if not settings.google_client_id:
+        raise GoogleNotConfigured
+    identity = await asyncio.to_thread(verify_google_token, credential)
+
+    user = await usuaris_repo.get_user_by_google_sub(identity.sub)
+    if user is None:
+        if username is None:
+            return GoogleLogin(None, None, await _free_username(suggest_username(identity.email)))
+        user = await usuaris_repo.create_google_user(username, identity.sub)
+        await usuaris_repo.init_reputation(user.id)
+    if user.blocked:
+        raise BlockedUser
+    return GoogleLogin(user, create_token(user.id), None)
+
+
+async def _free_username(base: str) -> str:
+    """base, o base amb un número al darrere si ja hi ha algú que es diu així."""
+    if await usuaris_repo.get_user_by_username(base) is None:
+        return base
+    for n in range(2, 100):
+        candidate = f"{base[:27]}{n}"
+        if await usuaris_repo.get_user_by_username(candidate) is None:
+            return candidate
+    return base
 
 
 async def user_from_token(token: str) -> UserRow:

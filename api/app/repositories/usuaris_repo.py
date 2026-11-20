@@ -22,7 +22,7 @@ NEW_USER_REPUTATION = 0.5  # RF-23: (0 encerts + 1) / (0 avaluats + 2)
 class UserRow:
     id: int
     username: str
-    password_hash: str
+    password_hash: str | None  # None: només entra amb Google
     role: str
     blocked: bool
 
@@ -64,6 +64,48 @@ async def get_user_by_id(user_id: int) -> UserRow | None:
         cur = await conn.execute(f"SELECT {_USER_COLUMNS} FROM users WHERE id = %s", (user_id,))
         row = await cur.fetchone()
     return UserRow(*row) if row else None
+
+
+# --- Entrar amb Google -------------------------------------------------------------
+
+_google_schema_ready = False
+
+
+async def _ensure_google_schema() -> None:
+    """Afegeix la columna google_sub a les bases de dades creades abans que existís.
+
+    init.sql només s'executa la primera vegada; així ningú no ha d'esborrar el volum.
+    """
+    global _google_schema_ready
+    if _google_schema_ready:
+        return
+    async with pool.connection(timeout=3) as conn:
+        await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS google_sub text UNIQUE")
+        await conn.execute("ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL")
+    _google_schema_ready = True
+
+
+async def get_user_by_google_sub(google_sub: str) -> UserRow | None:
+    await _ensure_google_schema()
+    async with pool.connection(timeout=3) as conn:
+        cur = await conn.execute(f"SELECT {_USER_COLUMNS} FROM users WHERE google_sub = %s", (google_sub,))
+        row = await cur.fetchone()
+    return UserRow(*row) if row else None
+
+
+async def create_google_user(username: str, google_sub: str) -> UserRow:
+    """Llança UsernameTaken si l'àlies ja existeix."""
+    await _ensure_google_schema()
+    try:
+        async with pool.connection(timeout=3) as conn:
+            cur = await conn.execute(
+                f"INSERT INTO users (username, google_sub) VALUES (%s, %s) RETURNING {_USER_COLUMNS}",
+                (username, google_sub),
+            )
+            row = await cur.fetchone()
+    except errors.UniqueViolation as exc:
+        raise UsernameTaken(username) from exc
+    return UserRow(*row)
 
 
 async def update_password_hash(user_id: int, password_hash: str) -> None:

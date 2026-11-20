@@ -96,6 +96,20 @@ Crea una línia R11 de Girona a Barcelona-Sants amb 6 trens (el `demo-R11-0805` 
 - **Nivells** (proposta, constants a `services/usuaris.py`): *nou* (menys de 5 reports comprovats), *poc fiable* (< 0,4), *mitjà*, *fiable* (≥ 0,75 i 10 comprovats; és l'etiqueta "Viatger fiable" de RF-27) i *molt fiable* (≥ 0,9 i 30 comprovats). El perfil també diu quants encerts seguits falten per pujar de nivell.
 - Si a `rep:ranking` falta l'usuari o hi ha un valor fora de 0–1, es recalcula amb la fórmula (encerts + 1) / (reports comprovats + 2) a partir de `reputation_events` i es corregeix Redis.
 - Mentre `AUTH_DEMO_FALLBACK` sigui `true` (per defecte), una petició **sense** token es tracta com si la fes l'usuari `demo`, perquè es puguin provar els endpoints sense fer login. A la demo s'ha de posar a `false` al `.env`.
+- **L'app és tancada**: sense sessió, qualsevol pantalla porta a l'entrada (`/login`), on hi ha *Entra*, *Crea un compte*, *Continua amb Google* i *Prova-la amb el compte de demo* (`POST /auth/demo`, es pot treure amb `AUTH_DEMO_LOGIN=false`). La primera vegada de cada sessió del navegador hi arriba un tren animat. Per entrar mentre programeu: `demo` / `onpara123`.
+- `GET /auth/providers` diu a l'app quines maneres d'entrar hi ha. El botó de Google només surt si el servidor té `GOOGLE_CLIENT_ID`.
+
+### Entrar amb Google
+
+L'app fa servir *Google Identity Services*: Google dona a l'app un token signat (ID token), l'API en comprova la signatura amb les claus públiques de Google i que sigui per a la nostra app, i crea o troba l'usuari. De Google només es guarda l'identificador (`users.google_sub`), ni el nom ni el correu: la primera vegada l'usuari tria el seu àlies (RNF-12). La columna es crea sola en bases de dades que ja existien.
+
+Per activar-ho cal un Client ID (és públic, no és cap secret):
+
+1. Entra a [Google Cloud Console](https://console.cloud.google.com/) amb un compte de Google i crea un projecte (per exemple, *OnPara*).
+2. Ves a **Google Auth Platform** (o *APIs i serveis → Pantalla de consentiment d'OAuth*) i configura-la: nom de l'app *OnPara*, el teu correu de suport, tipus d'usuari **Extern**.
+3. A **Públic** (*Audience*), mentre l'app estigui "en proves" només hi poden entrar els correus que afegeixis com a usuaris de prova: afegeix-hi els del grup. També la pots publicar: amb només el nom i el correu no cal que Google la revisi.
+4. A **Clients**, crea un client de tipus **Aplicació web** i a *Orígens de JavaScript autoritzats* posa-hi `http://localhost:5173` i `http://localhost` (i, quan hi sigui, l'adreça del servidor de la demo). No cal cap URI de redirecció.
+5. Copia el Client ID (acaba en `.apps.googleusercontent.com`) al `.env` del backend: `GOOGLE_CLIENT_ID=...` i fes `docker compose up -d api`.
 
 ## Mirar les bases de dades
 

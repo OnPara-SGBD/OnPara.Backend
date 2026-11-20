@@ -1,6 +1,7 @@
 """Bloc 4 · Usuaris, reputació i històric: endpoints de l'API.
 
-- Sessió i perfil: POST /auth/register, POST /auth/login, GET /auth/me, GET /profile
+- Sessió i perfil: POST /auth/register, POST /auth/login, POST /auth/google, POST /auth/demo,
+  GET /auth/providers, GET /auth/me, GET /profile
 - Històric: GET /trains/{trip_id}/stats i GET /trains/{trip_id}/forecast
 - Rànquings: GET /ranking/users i GET /ranking/trains
 - Moderació (només admin): GET /admin/reports, DELETE /admin/reports/{id},
@@ -13,11 +14,15 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.auth import CurrentUser, admin_user, logged_in_user, optional_user
+from app.config import settings
 from app.repositories import usuaris_repo
 from app.repositories.usuaris_repo import UsernameTaken, UserRow
 from app.schemas.usuaris import (
     DayDelayOut,
+    AuthProvidersOut,
     ForecastOut,
+    GoogleLoginIn,
+    GoogleLoginOut,
     LateTrainOut,
     LoginIn,
     ModerationReportOut,
@@ -71,6 +76,51 @@ async def login(body: LoginIn) -> SessionOut:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Usuari o contrasenya incorrectes.") from None
     except service.BlockedUser:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Aquest compte està bloquejat.") from None
+    return _session(user, token)
+
+
+@router.get("/auth/providers", summary="Maneres d'entrar que ofereix el servidor")
+async def auth_providers() -> AuthProvidersOut:
+    return AuthProvidersOut(
+        google_client_id=settings.google_client_id or None,
+        demo=settings.auth_demo_login,
+    )
+
+
+@router.post(
+    "/auth/google",
+    summary="Entrar amb Google",
+    responses={
+        401: {"description": "El token de Google no és vàlid"},
+        403: {"description": "Compte bloquejat"},
+        409: {"description": "L'àlies triat ja existeix"},
+        503: {"description": "Google no està configurat al servidor"},
+    },
+)
+async def google_login(body: GoogleLoginIn) -> GoogleLoginOut:
+    """La primera vegada, sense `username`, retorna `needs_username` i una proposta d'àlies.
+    L'app la mostra, l'usuari la confirma o la canvia i es torna a cridar amb el mateix `credential`."""
+    try:
+        result = await service.login_with_google(body.credential, body.username)
+    except service.GoogleNotConfigured:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Entrar amb Google no està configurat.") from None
+    except service.InvalidGoogleToken:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Google no ha confirmat el compte. Torna-ho a provar.") from None
+    except service.BlockedUser:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Aquest compte està bloquejat.") from None
+    except UsernameTaken:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Aquest nom d'usuari ja existeix.") from None
+    if result.user is None:
+        return GoogleLoginOut(session=None, needs_username=True, suggestion=result.suggestion)
+    return GoogleLoginOut(session=_session(result.user, result.token), needs_username=False, suggestion=None)
+
+
+@router.post("/auth/demo", summary="Entrar amb el compte de demo", responses={404: {"description": "Desactivat"}})
+async def demo_login() -> SessionOut:
+    try:
+        user, token = await service.demo_login()
+    except service.InvalidCredentials:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "El compte de demo no està disponible.") from None
     return _session(user, token)
 
 

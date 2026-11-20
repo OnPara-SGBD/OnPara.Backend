@@ -4,4 +4,5 @@ redis==8.1.0
 psycopg[binary,pool]==3.3.7
 pydantic-settings==2.16.2
 pyjwt==2.15.1
+cryptography==50.0.2   # per comprovar la signatura (RS256) dels tokens de Google
 argon2-cffi==25.1.0

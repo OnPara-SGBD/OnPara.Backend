@@ -18,10 +18,30 @@ class LoginIn(BaseModel):
     password: str = Field(min_length=1, max_length=128, examples=["onpara123"])
 
 
+USERNAME_PATTERN = r"^[A-Za-z0-9_.-]+$"
+
+
+class GoogleLoginIn(BaseModel):
+    credential: str = Field(min_length=20, max_length=4096, description="ID token que dona Google a l'app")
+    # Només la primera vegada: l'àlies que ha triat (si no n'hi ha, l'API en proposa un)
+    username: str | None = Field(default=None, min_length=3, max_length=30, pattern=USERNAME_PATTERN)
+
+
+class AuthProvidersOut(BaseModel):
+    google_client_id: str | None = Field(description="Client ID per al botó de Google; null si no està configurat")
+    demo: bool = Field(description="Si surt el botó de provar l'app amb el compte de demo")
+
+
 class UserOut(BaseModel):
     id: int
     username: str
     role: Literal["viatger", "admin"]
+
+
+class GoogleLoginOut(BaseModel):
+    session: "SessionOut | None" = Field(description="La sessió, o null si ha de triar un àlies")
+    needs_username: bool
+    suggestion: str | None = Field(description="Àlies proposat a partir del correu (només si needs_username)")
 
 
 class SessionOut(BaseModel):
@@ -172,3 +192,5 @@ class ModerationUserOut(BaseModel):
     hits: int
     reputation: float = Field(ge=0, le=1, description="Calculada amb la fórmula a partir de l'historial")
 
+
+GoogleLoginOut.model_rebuild()
