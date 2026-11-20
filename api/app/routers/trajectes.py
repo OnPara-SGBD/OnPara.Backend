@@ -13,6 +13,7 @@
 - POST   /tickets/scan           llegir l'origen, la destinació i l'hora d'una foto del bitllet (RF-08)
 - GET    /habituals              els meus trajectes habituals (RF-07)
 - POST   /habituals              cada dia triat, el tren d'aquella hora va sol a la cartera (RF-07)
+- PATCH  /habituals/{id}         canviar-ne els dies o l'avís
 - DELETE /habituals/{id}         deixar de fer-lo
 - GET    /avisos                 els últims avisos abans de sortir (RF-07)
 - WS     /ws/avisos?token=       els avisos en directe (Pub/Sub de Redis)
@@ -39,6 +40,7 @@ from app.schemas.trajectes import (
     AvisOut,
     HabitualIn,
     HabitualOut,
+    HabitualPatch,
     HorariBenchOut,
     RecentSearchOut,
     StationNearOut,
@@ -227,6 +229,22 @@ async def create_habitual(body: HabitualIn, user: UserDep) -> HabitualOut:
         ) from None
     except HabitualExists:
         raise HTTPException(status.HTTP_409_CONFLICT, "Ja tens aquest trajecte com a habitual.") from None
+
+
+@router.patch(
+    "/habituals/{habitual_id}",
+    summary="Canviar els dies o l'avís d'un habitual (RF-07)",
+    responses={404: {"description": "No és teu"}, 422: {"description": "Cap dia triat surt un tren a aquella hora"}},
+)
+async def update_habitual(habitual_id: int, body: HabitualPatch, user: UserDep) -> HabitualOut:
+    try:
+        return await service.update_habitual(user.id, habitual_id, body)
+    except service.HabitualNotFound:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Aquest habitual no és teu.") from None
+    except service.NoTrainAtThatTime:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "Cap dels dies triats surt un tren a aquella hora."
+        ) from None
 
 
 @router.delete("/habituals/{habitual_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Deixar de fer-lo habitual")

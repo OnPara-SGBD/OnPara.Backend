@@ -142,6 +142,15 @@ class HabitualIn(BaseModel):
     remind_min: int = Field(default=15, ge=0, le=120, description="Quants minuts abans avisar (0: no avisar)")
 
 
+class HabitualPatch(BaseModel):
+    """Què es pot canviar d'un habitual: els dies i l'avís. Per canviar de tren (l'hora), se'n fa un de nou."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    weekdays: list[Weekday] | None = Field(default=None, min_length=1, max_length=7, examples=[[0, 2, 4]])
+    remind_min: int | None = Field(default=None, ge=0, le=120)
+
+
 class HabitualOut(BaseModel):
     id: int
     origin: StationRef

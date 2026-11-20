@@ -555,6 +555,42 @@ async def create_habitual(
     return int(row[0])
 
 
+async def update_habitual(user_id: int, habitual_id: int, weekdays: list[int], remind_min: int) -> bool:
+    """Canvia els dies i l'avís. Retorna si l'habitual existia i era de l'usuari."""
+    await ensure_schema()
+    async with pool.connection(timeout=3) as conn:
+        cur = await conn.execute(
+            "UPDATE habituals SET weekdays = %s, remind_min = %s WHERE id = %s AND user_id = %s",
+            (weekdays, remind_min, habitual_id, user_id),
+        )
+        return cur.rowcount > 0
+
+
+async def get_habitual(user_id: int, habitual_id: int) -> HabitualRow | None:
+    await ensure_schema()
+    async with pool.connection(timeout=3) as conn:
+        cur = await conn.execute(_HABITUAL_SQL + " WHERE h.user_id = %s AND h.id = %s", (user_id, habitual_id))
+        row = await cur.fetchone()
+    return HabitualRow(*row) if row else None
+
+
+async def habitual_tickets_from(habitual_id: int, since: date) -> list[tuple[int, date, int]]:
+    """Els bitllets que l'habitual ja ha posat a la cartera des de since: (id, dia, sortida en segons)."""
+    async with pool.connection(timeout=3) as conn:
+        cur = await conn.execute(
+            """
+            SELECT tk.id, tk.service_date, extract(epoch FROM st.departure_time)::int
+              FROM tickets tk
+              JOIN LATERAL (SELECT departure_time FROM stop_times
+                             WHERE trip_id = tk.trip_id AND stop_id = tk.origin_stop_id
+                             ORDER BY stop_sequence LIMIT 1) st ON true
+             WHERE tk.habitual_id = %s AND tk.service_date >= %s
+            """,
+            (habitual_id, since),
+        )
+        return [(int(i), d, int(s)) for i, d, s in await cur.fetchall()]
+
+
 async def delete_habitual(user_id: int, habitual_id: int) -> bool:
     await ensure_schema()
     async with pool.connection(timeout=3) as conn:

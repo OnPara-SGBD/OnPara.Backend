@@ -21,6 +21,7 @@ from app.schemas.trajectes import (
     AvisOut,
     HabitualIn,
     HabitualOut,
+    HabitualPatch,
     HorariBenchOut,
     LiveOut,
     StationNearOut,
@@ -462,22 +463,52 @@ async def list_habituals(user_id: int) -> list[HabitualOut]:
     return [habitual_out(row) for row in await trajectes_repo.list_habituals(user_id)]
 
 
-async def create_habitual(user_id: int, data: HabitualIn) -> HabitualOut:
-    """Comprova que algun dels dies triats (en les properes 2 setmanes) surt un tren a aquella hora."""
-    weekdays = sorted(set(data.weekdays))
+async def check_train_runs(origin: str, destination: str, departure: time, weekdays: list[int]) -> None:
+    """Algun dels dies triats (en les properes 2 setmanes) ha de sortir un tren a aquella hora."""
     today = now_local().date()
     days = [today + timedelta(days=i) for i in range(NEXT_TRIP_DAYS)]
     for day in (d for d in days if d.weekday() in weekdays):
-        if await train_at(data.origin_stop_id, data.destination_stop_id, day, data.departure) is not None:
-            break
-    else:
-        raise NoTrainAtThatTime
+        if await train_at(origin, destination, day, departure) is not None:
+            return
+    raise NoTrainAtThatTime
+
+
+async def create_habitual(user_id: int, data: HabitualIn) -> HabitualOut:
+    weekdays = sorted(set(data.weekdays))
+    await check_train_runs(data.origin_stop_id, data.destination_stop_id, data.departure, weekdays)
     habitual_id = await trajectes_repo.create_habitual(
         user_id, data.origin_stop_id, data.destination_stop_id, data.departure, weekdays, data.remind_min
     )
     await materialize_habituals(user_id)
     created = [h for h in await trajectes_repo.list_habituals(user_id) if h.id == habitual_id]
     return habitual_out(created[0])
+
+
+async def update_habitual(user_id: int, habitual_id: int, data: HabitualPatch) -> HabitualOut:
+    """Canvia els dies i/o l'avís.
+
+    - Dies nous: el seu tren d'avui o de demà es posa a la cartera de seguida (materialize).
+    - Avís nou: es tornen a programar els avisos dels bitllets que ja ha posat i encara han de sortir.
+    Els bitllets ja posats d'un dia que es treu s'hi queden: l'usuari els pot treure de la cartera.
+    """
+    current = await trajectes_repo.get_habitual(user_id, habitual_id)
+    if current is None:
+        raise HabitualNotFound(habitual_id)
+    weekdays = sorted(set(data.weekdays)) if data.weekdays is not None else sorted(current.weekdays)
+    remind_min = data.remind_min if data.remind_min is not None else current.remind_min
+    if weekdays != sorted(current.weekdays):
+        await check_train_runs(current.origin_id, current.destination_id, current.departure, weekdays)
+    await trajectes_repo.update_habitual(user_id, habitual_id, weekdays, remind_min)
+
+    if remind_min != current.remind_min:
+        for ticket_id, service_date, departure_s in await trajectes_repo.habitual_tickets_from(
+            habitual_id, now_local().date() - timedelta(days=1)
+        ):
+            await trajectes_repo.cancel_reminder(ticket_id)
+            await schedule_reminder(ticket_id, at(service_date, departure_s), remind_min)
+    await materialize_habituals(user_id)
+    updated = await trajectes_repo.get_habitual(user_id, habitual_id)
+    return habitual_out(updated)  # type: ignore[arg-type]
 
 
 async def delete_habitual(user_id: int, habitual_id: int) -> None:

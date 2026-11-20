@@ -65,10 +65,27 @@ def db(monkeypatch, fake_users):
     async def delete_habitual(user_id, habitual_id):
         return habitual_id == 7
 
+    async def get_habitual(user_id, habitual_id):
+        return next((h for h in state["habituals"] if h.id == habitual_id), None)
+
+    async def update_habitual(user_id, habitual_id, weekdays, remind_min):
+        h = await get_habitual(user_id, habitual_id)
+        state["habituals"] = [HabitualRow(h.id, h.origin_id, h.origin_name, h.destination_id, h.destination_name,
+                                          h.departure, weekdays, remind_min)]
+        return True
+
+    async def habitual_tickets(habitual_id, since):
+        return [(101, TODAY, _secs("08:05")), (102, TODAY + timedelta(days=1), _secs("08:05"))]
+
+    async def cancel(ticket_id):
+        state["reminders"].append(("cancel", ticket_id))
+
     for name, fn in [("find_trips", find), ("live_states", live), ("pending_habituals", pending),
                      ("mark_habitual_day", mark), ("create_habitual_ticket", create_ticket),
                      ("schedule_reminder", schedule), ("create_habitual", create_habitual),
-                     ("list_habituals", list_habituals), ("delete_habitual", delete_habitual)]:
+                     ("list_habituals", list_habituals), ("delete_habitual", delete_habitual),
+                     ("get_habitual", get_habitual), ("update_habitual", update_habitual),
+                     ("habitual_tickets_from", habitual_tickets), ("cancel_reminder", cancel)]:
         monkeypatch.setattr(trajectes_repo, name, fn)
     monkeypatch.setattr(service, "now_local", lambda: NOW)
     return state
@@ -188,3 +205,32 @@ def test_adding_a_ticket_schedules_its_reminder(client, db, monkeypatch):
                                               "destination_stop_id": "71801"})
     assert response.status_code == 201 and response.json()["habitual"] is False
     assert db["reminders"] == [(55, _ms(datetime(2026, 11, 19, 7, 50, tzinfo=service.MADRID)))]
+
+
+# --- Editar un habitual -------------------------------------------------------------
+
+def test_edit_days_and_reminder(client, db):
+    db["habituals"] = [_habitual(7, "08:05", (0, 1, 2, 3, 4), 15)]
+    response = client.patch("/habituals/7", json={"weekdays": [0, 2, 4], "remind_min": 30})
+    assert response.status_code == 200
+    assert response.json()["weekdays"] == [0, 2, 4] and response.json()["remind_min"] == 30
+    # Els avisos dels bitllets que ja havia posat es tornen a programar: 30 min abans
+    assert ("cancel", 101) in db["reminders"] and ("cancel", 102) in db["reminders"]
+    assert (101, _ms(datetime(2026, 11, 19, 7, 35, tzinfo=service.MADRID))) in db["reminders"]
+
+
+def test_edit_only_the_reminder_keeps_the_days(client, db):
+    db["habituals"] = [_habitual(7, "08:05", (0, 1), 15)]
+    body = client.patch("/habituals/7", json={"remind_min": 0}).json()
+    assert body["weekdays"] == [0, 1] and body["remind_min"] == 0
+    assert not [r for r in db["reminders"] if r[0] != "cancel"]  # 0 minuts: sense avís
+
+
+def test_edit_needs_a_train_on_the_new_days(client, db):
+    db["habituals"] = [_habitual(7, "08:05", (0,), 15)]
+    assert client.patch("/habituals/7", json={"weekdays": [5, 6]}).status_code == 422  # cap de setmana
+
+
+def test_edit_someone_elses_habitual(client, db):
+    assert client.patch("/habituals/99", json={"remind_min": 5}).status_code == 404
+    assert client.patch("/habituals/7", json={"departure": "09:00"}).status_code == 422  # l'hora no es pot canviar
