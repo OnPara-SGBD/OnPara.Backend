@@ -21,6 +21,7 @@ Totes les claus que fa servir OnPara, qui les escriu i quins camps tenen. Això 
 | `rep:ranking` | Sorted Set | Bloc 4 | Blocs 3 i 4 | No |
 | `rep:pending` | Sorted Set | Bloc 4 (`workers/reputation.py`) | Bloc 4 | No, se'n treu cada report quan es decideix (o quan un admin l'elimina) |
 | `ingest:heartbeat` | String | Bloc 1 (`collector.py`) | Qualsevol, per veure que la ingesta va | 90 s |
+| `capo:bench` | Sorted Set | Bloc 4 (pantalla "Sota el capó") | Bloc 4 | Només dura la comparació amb PostgreSQL |
 | `ts:delay:{trip_id}` | Time Series | Bloc 4 (`workers/history.py`) | Bloc 4 (estadístiques, rànquing de trens amb `TS.MRANGE`, previsió) | Retenció de 90 dies |
 
 ## Detall de cada clau

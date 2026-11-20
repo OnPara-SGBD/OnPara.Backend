@@ -111,6 +111,16 @@ Per activar-ho cal un Client ID (és públic, no és cap secret):
 4. A **Clients**, crea un client de tipus **Aplicació web** i a *Orígens de JavaScript autoritzats* posa-hi `http://localhost:5173` i `http://localhost` (i, quan hi sigui, l'adreça del servidor de la demo). No cal cap URI de redirecció.
 5. Copia el Client ID (acaba en `.apps.googleusercontent.com`) al `.env` del backend: `GOOGLE_CLIENT_ID=...` i fes `docker compose up -d api`.
 
+## Sota el capó: Redis en directe per a la demo
+
+Pantalla `/admin/redis` de l'app (Perfil → *Sota el capó*, entrant com a `admin`). És per projectar-la mentre algú fa servir l'app al mòbil:
+
+- **El mapa**: qui parla amb Redis (API, recol·lector, workers) i una rajola per cada estructura de `db/redis/KEYS.md`, amb el tipus, el bloc i xifres en directe. Cada ordre encén la rajola i fa viatjar un punt des de qui l'envia. Tocant una rajola s'explica per què es fa servir aquella estructura.
+- **Ordres en directe**: cada ordre que rep Redis, qui l'ha enviada i què vol dir, en català.
+- **Per què Redis**: la mateixa pregunta del rànquing a Redis i a PostgreSQL amb 10.000, 100.000 o 300.000 usuaris inventats (`capo:bench` i la taula `capo_bench`, que s'esborren en acabar).
+
+Per dins: el WebSocket `/ws/redis` (només administradors) fa servir l'ordre `MONITOR` de Redis, que retorna cada ordre que s'executa. `MONITOR` alenteix Redis, per això només funciona mentre la pantalla està oberta. Per veure els reports comprovats en segons i no en minuts, posa `REPUTATION_VERIFY_AFTER_S=15` i `REPUTATION_VOTES_WINDOW_S=40` al `.env`.
+
 ## Mirar les bases de dades
 
 - **Redis:** obre http://localhost:5540. El primer cop RedisInsight et demana que acceptis les seves condicions. Després hauria d'aparèixer la base **OnPara**; si no hi és, afegeix-la amb host `redis` i port `6379`.
