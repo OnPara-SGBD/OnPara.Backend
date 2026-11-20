@@ -40,6 +40,11 @@ HISTORY = {  # usuari: (reports comprovats, encerts, fets amb GPS verificat)
     "jordi": (20, 19, 15),
     "marta": (12, 8, 6),
 }
+# Històric de retards (bloc 4): 8 setmanes per a cada tren de prova. El 08:05 sol anar
+# malament els dilluns i els dijous, per veure-ho a l'estadística "els últims dijous".
+HISTORY_WEEKS = 8
+LATE_DAYS = {"demo-R11-0805": {0, 3}}  # tren: dies de la setmana que arriba tard 5 de cada 8 setmanes
+TS_RETENTION_MS = 90 * 24 * 3600 * 1000
 KINDS = [  # (categoria, motiu si era cert, motiu si no ho era)
     ("retard", "Renfe ha confirmat el teu retard", "Renfe no va registrar el retard que vas dir"),
     ("ple", "4 viatgers han confirmat «Ple»", "Ningú ha confirmat «Ple»"),
@@ -89,9 +94,10 @@ def clean(pg: psycopg.Connection, r: redis.Redis) -> None:
         cur.execute("DELETE FROM stations WHERE stop_id LIKE 'demo-%'")
         cur.execute("DELETE FROM calendar WHERE service_id LIKE 'demo-%'")
         cur.execute("DELETE FROM shapes WHERE shape_id LIKE 'demo-%'")
+        cur.execute("DELETE FROM stop_delays WHERE trip_id LIKE 'demo-%'")
     pg.commit()
 
-    keys = list(r.scan_iter("train:demo-*")) + list(r.scan_iter("trip:demo-*"))
+    keys = list(r.scan_iter("train:demo-*")) + list(r.scan_iter("trip:demo-*")) + list(r.scan_iter("ts:delay:demo-*"))
     keys += [f"incident:{rid}" for rid in report_ids]
     if keys:
         r.delete(*keys)
@@ -143,6 +149,43 @@ def add_reputation_history(cur: psycopg.Cursor, user_id: dict[str, int], today: 
             )
         reputation[username] = round((hits + 1) / (total + 2), 4)  # RF-23
     return reputation
+
+
+
+def add_delay_history(cur: psycopg.Cursor, r: redis.Redis, today: date) -> int:
+    """Omple ts:delay:{trip_id} (Time Series) i stop_delays amb 8 setmanes de retards inventats."""
+    rng = random.Random(7)
+    madrid = ZoneInfo("Europe/Madrid")
+    ts = r.ts().pipeline(transaction=False)
+    rows = []
+    total = STATIONS[-1][4]
+    for direction, departures, stations in ((0, TO_BCN, STATIONS), (1, TO_GIRONA, STATIONS[::-1])):
+        for hhmm in departures:
+            tid = trip_id(hhmm)
+            bad_days = LATE_DAYS.get(tid, set())
+            late_weeks = {wd: set(rng.sample(range(HISTORY_WEEKS), 5)) for wd in bad_days}  # 5 de 8 = 62 %
+            hh, mm = map(int, hhmm.split(":"))
+            for days_ago in range(7 * HISTORY_WEEKS, 0, -1):
+                day = today - timedelta(days=days_ago)
+                if day.weekday() in bad_days:
+                    late = (days_ago - 1) // 7 in late_weeks[day.weekday()]
+                else:
+                    late = rng.random() < 0.15
+                final_min = rng.randint(6, 15) if late else rng.randint(0, 3)  # retard a l'arribada
+                for i, (sid, _, _, _, minutes) in enumerate(stations):
+                    offset = minutes if direction == 0 else total - minutes
+                    delay_s = round(final_min * 60 * i / (len(stations) - 1))  # creix al llarg del recorregut
+                    when = datetime.combine(day, time(hh, mm), madrid) + timedelta(minutes=offset, seconds=delay_s)
+                    ts.add(f"ts:delay:{tid}", int(when.timestamp() * 1000), delay_s,
+                           retention_msecs=TS_RETENTION_MS, duplicate_policy="last",
+                           labels={"kind": "delay", "trip": tid, "route": "R11"})
+                    rows.append((tid, day, sid, delay_s, when))
+    ts.execute()
+    cur.executemany(
+        "INSERT INTO stop_delays (trip_id, service_date, stop_id, delay_seconds, recorded_at) VALUES (%s, %s, %s, %s, %s)",
+        rows,
+    )
+    return len(rows)
 
 
 def seed(pg: psycopg.Connection, r: redis.Redis) -> None:
@@ -242,6 +285,9 @@ def seed(pg: psycopg.Connection, r: redis.Redis) -> None:
 
         # --- Historial de reputació (bloc 4) ---------------------------------
         reputation = add_reputation_history(cur, user_id, today)
+
+        # --- Històric de retards (bloc 4) ------------------------------------
+        delay_samples = add_delay_history(cur, r, today)
     pg.commit()
 
     # --- Redis: estacions per a la cerca (bloc 2) ----------------------------
@@ -334,6 +380,7 @@ def seed(pg: psycopg.Connection, r: redis.Redis) -> None:
     print(f"  {len(STATIONS)} estacions, {len(TO_BCN) + len(TO_GIRONA)} trens de la R11 (demo-R11-0805 porta +7 min)")
     print(f"  {len(USERS)} usuaris (contrasenya: {PASSWORD}): {', '.join(u for u, _ in USERS)}")
     print("  4 trajectes a la cartera de 'demo', 3 check-ins i 2 reports al tren demo-R11-0805")
+    print(f"  Històric de retards: {HISTORY_WEEKS} setmanes, {delay_samples} mostres a ts:delay:demo-* i stop_delays")
     print(f"  Reputació: demo {reputation['demo']:.2f} (48 reports, 40 encerts), jordi {reputation['jordi']:.2f}, marta {reputation['marta']:.2f}")
     print(f"  Estat en directe a Redis durant {LIVE_TTL // 3600} h")
 

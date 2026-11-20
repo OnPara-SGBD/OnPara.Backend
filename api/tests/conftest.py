@@ -28,6 +28,7 @@ class FakeUsers:
     def __init__(self) -> None:
         self.rows: dict[int, UserRow] = {}
         self.reputation: dict[int, float] = {}
+        self.google: dict[str, int] = {}  # google_sub -> id
 
     def add(self, username: str, password_hash: str, role: str = "viatger", blocked: bool = False) -> UserRow:
         row = UserRow(len(self.rows) + 1, username, password_hash, role, blocked)
@@ -49,6 +50,17 @@ class FakeUsers:
         row = self.rows[user_id]
         self.rows[user_id] = UserRow(row.id, row.username, password_hash, row.role, row.blocked)
 
+    async def get_user_by_google_sub(self, google_sub: str) -> UserRow | None:
+        user_id = self.google.get(google_sub)
+        return self.rows.get(user_id) if user_id else None
+
+    async def create_google_user(self, username: str, google_sub: str) -> UserRow:
+        if await self.get_user_by_username(username):
+            raise UsernameTaken(username)
+        row = self.add(username, None)
+        self.google[google_sub] = row.id
+        return row
+
     async def init_reputation(self, user_id: int) -> None:
         self.reputation.setdefault(user_id, usuaris_repo.NEW_USER_REPUTATION)
 
@@ -56,6 +68,7 @@ class FakeUsers:
 @pytest.fixture
 def fake_users(monkeypatch) -> FakeUsers:
     fake = FakeUsers()
-    for name in ("create_user", "get_user_by_username", "get_user_by_id", "update_password_hash", "init_reputation"):
+    for name in ("create_user", "get_user_by_username", "get_user_by_id", "update_password_hash", "init_reputation",
+                 "get_user_by_google_sub", "create_google_user"):
         monkeypatch.setattr(usuaris_repo, name, getattr(fake, name))
     return fake

@@ -18,6 +18,9 @@ Com es fa servir en un endpoint:
   "demo" de scripts/seed_demo.py, perquè es puguin provar els endpoints sense login.
 - logged_in_user: igual, però sense reserva: sense token, error 401. És el que fa
   servir GET /auth/me per saber si de debò hi ha sessió.
+- optional_user: l'usuari si hi ha token, o None (per a endpoints públics que
+  marquen "jo", com el rànquing).
+- admin_user: com logged_in_user, però només per a administradors (error 403).
 """
 
 from dataclasses import dataclass
@@ -74,3 +77,14 @@ async def current_user(credentials: Bearer) -> CurrentUser:
             "No hi ha sessió ni usuari de prova. Executa: docker compose exec api python scripts/seed_demo.py"
         )
     return CurrentUser(id=demo.id, username=demo.username, role=demo.role)
+
+
+async def optional_user(credentials: Bearer) -> CurrentUser | None:
+    return await _from_token(credentials) if credentials is not None else None
+
+
+async def admin_user(user: Annotated[CurrentUser, Depends(logged_in_user)]) -> CurrentUser:
+    if user.role != "admin":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Només els administradors poden fer això.")
+    return user
+

@@ -112,7 +112,8 @@ CREATE TABLE stop_delays (
 CREATE TABLE users (
     id             bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     username       text NOT NULL CHECK (char_length(username) BETWEEN 3 AND 30),
-    password_hash  text NOT NULL,             -- Argon2 (RNF-09), mai la contrasenya
+    password_hash  text,                      -- Argon2 (RNF-09), mai la contrasenya; NULL si entra amb Google
+    google_sub     text UNIQUE,               -- identificador de Google (no és el correu); NULL si no fa servir Google
     role           text NOT NULL DEFAULT 'viatger' CHECK (role IN ('viatger', 'admin')),
     blocked        boolean NOT NULL DEFAULT false,   -- RF-41
     created_at     timestamptz NOT NULL DEFAULT now()

@@ -53,6 +53,10 @@ services:
       JWT_SECRET: ${JWT_SECRET:-canvia-aquest-secret-de-desenvolupament-onpara}
       # Sense sessió, l'API fa servir l'usuari "demo" (desenvolupament). A la demo: false
       AUTH_DEMO_FALLBACK: ${AUTH_DEMO_FALLBACK:-true}
+      # Botó "Prova-la amb el compte de demo" a la pantalla d'entrada
+      AUTH_DEMO_LOGIN: ${AUTH_DEMO_LOGIN:-true}
+      # Client ID d'OAuth de Google (per entrar amb Google). Buit: el botó no surt
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       # A Windows, perquè --reload detecti els canvis dels fitxers
       WATCHFILES_FORCE_POLLING: "true"
     ports:
@@ -91,6 +95,43 @@ services:
     environment:
       REDIS_URL: redis://redis:6379/0
       DATABASE_URL: postgresql://${POSTGRES_USER:-onpara}:${POSTGRES_PASSWORD:-onpara}@postgres:5432/${POSTGRES_DB:-onpara}
+    volumes:
+      - ./ingest:/code
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+
+  # Bloc 4 · Worker d'històric: stream:feed -> Time Series ts:delay:{trip_id} (RF-37)
+  # Després de canviar-ne el codi: docker compose restart history
+  history:
+    build: ./ingest
+    command: ["python", "-u", "-m", "workers.history"]
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      DATABASE_URL: postgresql://${POSTGRES_USER:-onpara}:${POSTGRES_PASSWORD:-onpara}@postgres:5432/${POSTGRES_DB:-onpara}
+    volumes:
+      - ./ingest:/code
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+
+  # Bloc 4 · Worker de reputació: stream:reports -> comprova cada report i actualitza
+  # la reputació (RF-24 a RF-27). Després de canviar-ne el codi: docker compose restart reputation
+  reputation:
+    build: ./ingest
+    command: ["python", "-u", "-m", "workers.reputation"]
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      DATABASE_URL: postgresql://${POSTGRES_USER:-onpara}:${POSTGRES_PASSWORD:-onpara}@postgres:5432/${POSTGRES_DB:-onpara}
+      # Quan es comprova cada report (en segons). Per a la demo es poden escurçar al .env
+      REPUTATION_VERIFY_AFTER_S: ${REPUTATION_VERIFY_AFTER_S:-600}
+      REPUTATION_VOTES_WINDOW_S: ${REPUTATION_VOTES_WINDOW_S:-1800}
     volumes:
       - ./ingest:/code
     restart: unless-stopped

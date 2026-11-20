@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
 from app.repositories import pg_repo, redis_repo
-from app.routers import directe, health, reports, trajectes, usuaris
+from app.routers import directe, health, monitor, reports, trajectes, usuaris
 
 
 @asynccontextmanager
@@ -44,3 +44,4 @@ app.include_router(directe.router)    # Bloc 1 · Renfe en directe i mapa
 app.include_router(trajectes.router)  # Bloc 2 · Horaris, trajectes i cartera
 app.include_router(reports.router)    # Bloc 3 · Reports i temps real
 app.include_router(usuaris.router)    # Bloc 4 · Usuaris, reputació i històric
+app.include_router(monitor.router)    # Bloc 4 · Sota el capó: Redis en directe per a la demo

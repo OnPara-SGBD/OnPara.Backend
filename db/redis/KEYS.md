@@ -12,19 +12,22 @@ Totes les claus que fa servir OnPara, qui les escriu i quins camps tenen. Això 
 |---|---|---|---|---|
 | `stream:feed` | Stream | Bloc 1 (`collector.py`) | Workers dels blocs 1, 3 i 4 | No, `MAXLEN ~ 100000` |
 | `stream:reports` | Stream | Bloc 3 (API) | Worker de reputació (bloc 4) | No, `MAXLEN ~ 100000` |
-| `train:{trip_id}` | Hash | Bloc 1 (`workers/live.py`) | Blocs 2 i 3 | 2 h, es renova a cada actualització |
+| `train:{trip_id}` | Hash | Bloc 1 (`workers/live.py`) | Blocs 2, 3 i 4 (previsió de retard) | 2 h, es renova a cada actualització |
 | `trains:geo` | GEO | Bloc 1 (`workers/live.py`) | Bloc 1 (mapa), bloc 3 (GPS) | Se'n treu el tren quan acaba |
 | `trip:{trip_id}:reports` | Sorted Set | Bloc 3 | Bloc 3, bloc 4 | 6 h |
 | `incident:{report_id}` | Hash | Bloc 3 | Blocs 3 i 4 | 6 h |
 | `trip:{trip_id}:riders` | Set | Bloc 3 | Bloc 3 | 6 h |
 | `ratelimit:{user_id}` | String | Bloc 3 | Bloc 3 | 10 min |
 | `rep:ranking` | Sorted Set | Bloc 4 | Blocs 3 i 4 | No |
+| `rep:pending` | Sorted Set | Bloc 4 (`workers/reputation.py`) | Bloc 4 | No, se'n treu cada report quan es decideix (o quan un admin l'elimina) |
 | `ingest:heartbeat` | String | Bloc 1 (`collector.py`) | Qualsevol, per veure que la ingesta va | 90 s |
 | Time Series de retards | Time Series | Bloc 4 (`workers/history.py`) | Bloc 4 | Ho decideix el bloc 4 |
 | `station:{stop_id}` | Hash | Bloc 2 (`load_gtfs.py`, `seed_demo.py`) | Bloc 2 (índex `idx:stations`) | No (és una còpia de `stations`) |
 | `idx:stations` | Índex de Redis Search | Bloc 2 (`load_gtfs.py` o l'API, si no existeix) | Bloc 2 (`GET /stations`) | No |
 | `horari:versio` | String | Bloc 2 (`load_gtfs.py`) | Bloc 2 | No |
 | `user:{user_id}:searches` | Sorted Set | Bloc 2 (`GET /trips`) | Bloc 2 (`GET /trips/recent`) | 30 dies sense consultar res |
+| `capo:bench` | Sorted Set | Bloc 4 (pantalla "Sota el capó") | Bloc 4 | Només dura la comparació amb PostgreSQL |
+| `ts:delay:{trip_id}` | Time Series | Bloc 4 (`workers/history.py`) | Bloc 4 (estadístiques, rànquing de trens amb `TS.MRANGE`, previsió) | Retenció de 90 dies |
 
 ## Detall de cada clau
 
@@ -74,6 +77,8 @@ Els consumer groups que el llegeixen (proposta): `live` (bloc 1), `notifier` (bl
 | `gps_verified` | `1` | `1` o `0` |
 | `ts` | `2026-11-03T07:46:02Z` | Quan s'ha fet |
 
+El llegeix el worker de reputació amb el consumer group `reputation`.
+
 ### `trip:{trip_id}:reports` · Sorted Set
 
 Membre `report_id`, puntuació = hora del report en mil·lisegons Unix. `ZRANGE ... REV` dona els reports més nous primer. El detall de cada report és a `incident:{report_id}`.
@@ -90,7 +95,7 @@ Membre `report_id`, puntuació = hora del report en mil·lisegons Unix. `ZRANGE 
 | `observed_delay_min` | `9` | Opcional (RF-19) |
 | `comment` | `A partir de Sils` | Opcional, màxim 140 caràcters (RF-19) |
 | `gps_verified` | `1` | `1` o `0` (RF-26) |
-| `status` | `per_confirmar` | `per_confirmar` o `fiable` (RF-27); l'actualitza el bloc 4 |
+| `status` | `per_confirmar` | `per_confirmar`, `fiable` (RF-27), `descartat` (els posa el worker de reputació) o `eliminat` (un admin, RF-41) |
 | `confirmations` | `4` | Vots +1 |
 | `denials` | `0` | Vots −1 |
 | `created_at` | `2026-11-03T07:46:02Z` | Quan s'ha fet |
@@ -105,7 +110,11 @@ Comptador de reports en els darrers 10 minuts: `INCR` i, si val 1, `EXPIRE ... 6
 
 ### `rep:ranking` · Sorted Set
 
-Membre `user_id`, puntuació = reputació actual entre 0 i 1. Un usuari nou val 0,5 (RF-23). És una còpia ràpida: la història completa és a la taula `reputation_events` de PostgreSQL, i si aquí falta un usuari o hi ha un valor fora de 0–1, `GET /profile` el recalcula i el corregeix.
+Membre `user_id`, puntuació = reputació actual entre 0 i 1. Un usuari nou val 0,5 (RF-23). L'actualitza el worker de reputació cada cop que decideix un report. És una còpia ràpida: la història completa és a la taula `reputation_events` de PostgreSQL, i si aquí falta un usuari o hi ha un valor fora de 0–1, `GET /profile` el recalcula i el corregeix.
+
+### `rep:pending` · Sorted Set · reports per comprovar
+
+Membre `report_id`, puntuació = quan s'ha de comprovar (ms Unix): l'hora del report més 10 minuts si Renfe ho pot confirmar (retard, puntual, cancel·lat) o més 30 segons si depèn dels vots. Cada 5 segons el worker agafa els que ja toquen (`ZRANGEBYSCORE rep:pending -inf <ara>`). Si un encara no es pot decidir, li posa la puntuació d'aquí a 30 segons (`ZADD ... XX`) i hi torna aleshores, fins que passen 30 minuts. Quan se'n decideix un, es treu amb `ZREM` (si hi hagués dos workers, només el que el treu l'aplica).
 
 ### `ingest:heartbeat` · String
 
@@ -135,11 +144,18 @@ SHA-256 del darrer fitxer GTFS de Renfe carregat. Si el fitxer d'avui és igual,
 
 Membre `{origen}>{destinació}` (dos `stop_id`, p. ex. `79300>71801`), puntuació = hora de la consulta en mil·lisegons Unix. Cada `GET /trips` fa `ZADD` i `ZREMRANGEBYRANK` per quedar-se només els 5 més nous. És la secció "Trajectes que consultes" de la Cartera: no cal que durin, per això són a Redis i no a PostgreSQL.
 
+### `ts:delay:{trip_id}` · Time Series · històric de retards d'un tren (RF-37)
+
+- **Cada mostra:** timestamp = hora de la dada de Renfe (ms), valor = retard en segons.
+- **En crear-la** (ho fa el primer `TS.ADD`): `RETENTION` de 90 dies, `DUPLICATE_POLICY last` i etiquetes `kind=delay`, `trip={trip_id}`, `route={R11}`. Amb les etiquetes es poden llegir tots els trens d'una línia de cop: `TS.MRANGE - + FILTER kind=delay route=R11`.
+- **Per llegir-la:** `TS.RANGE ts:delay:{trip_id} <des de> <fins a> AGGREGATION max 3600000` dona el retard màxim de cada hora, i l'API ho agrupa per dia (`GET /trains/{trip_id}/stats`). Es fa per hores i no per dies perquè les hores coincideixen amb les d'aquí tant a l'hivern com a l'estiu.
+- A PostgreSQL, `stop_delays` guarda a més l'últim retard de cada tren per dia i parada.
+
 ## Canals de Pub/Sub
 
 Els missatges són JSON amb un camp `type`.
 
 | Canal | L'escriu | Missatges |
 |---|---|---|
-| `trip:{trip_id}` | Bloc 3 | `{"type": "estat", "train": {...camps de train:{trip_id}...}}`, `{"type": "report", "report": {...camps d'incident:{report_id}...}}`, `{"type": "vots", "report_id": 12, "confirmations": 4, "denials": 0, "status": "fiable"}` |
+| `trip:{trip_id}` | Blocs 3 i 4 (el worker de reputació i la moderació hi envien `vots` amb el `status` nou) | `{"type": "estat", "train": {...camps de train:{trip_id}...}}`, `{"type": "report", "report": {...camps d'incident:{report_id}...}}`, `{"type": "vots", "report_id": 12, "confirmations": 4, "denials": 0, "status": "fiable"}` |
 | `trains:all` | Bloc 1 | `{"type": "estat", "train": {...camps de train:{trip_id}...}}` |
