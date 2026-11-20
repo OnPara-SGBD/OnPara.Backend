@@ -94,7 +94,6 @@ def clean(pg: psycopg.Connection, r: redis.Redis) -> None:
         cur.execute("DELETE FROM stations WHERE stop_id LIKE 'demo-%'")
         cur.execute("DELETE FROM calendar WHERE service_id LIKE 'demo-%'")
         cur.execute("DELETE FROM shapes WHERE shape_id LIKE 'demo-%'")
-        cur.execute("DELETE FROM stop_delays WHERE trip_id LIKE 'demo-%'")
     pg.commit()
 
     keys = list(r.scan_iter("train:demo-*")) + list(r.scan_iter("trip:demo-*")) + list(r.scan_iter("ts:delay:demo-*"))
@@ -246,15 +245,6 @@ def seed(pg: psycopg.Connection, r: redis.Redis) -> None:
                 (user_id["demo"], "demo-R11-1835", today - timedelta(days=2), "demo-sants", "demo-girona"),
             ],
         )
-        # Retard amb què van arribar els trajectes anteriors (RF-09), com al disseny: +12 i 0.
-        # En real ho escriu l'històric de retards (bloc 4); la cartera el llegeix de stop_delays.
-        cur.executemany(
-            "INSERT INTO stop_delays (trip_id, service_date, stop_id, delay_seconds) VALUES (%s, %s, %s, %s)",
-            [
-                ("demo-R11-0805", today - timedelta(days=1), "demo-sants", 12 * 60),
-                ("demo-R11-1835", today - timedelta(days=2), "demo-girona", 0),
-            ],
-        )
 
         # --- Check-ins i reports (bloc 3) ------------------------------------
         riders = ["jordi", "marta", "pau"]
@@ -288,6 +278,18 @@ def seed(pg: psycopg.Connection, r: redis.Redis) -> None:
 
         # --- Històric de retards (bloc 4) ------------------------------------
         delay_samples = add_delay_history(cur, r, today)
+
+        # --- Retard final dels trajectes anteriors de la cartera (bloc 2, RF-09) ---
+        # Com al disseny: +12 i 0. L'històric d'aquí dalt ja n'ha posat un d'inventat
+        # per a aquests dies; el substituïm perquè la Cartera mostri sempre aquests.
+        cur.executemany(
+            "INSERT INTO stop_delays (trip_id, service_date, stop_id, delay_seconds) VALUES (%s, %s, %s, %s) "
+            "ON CONFLICT (trip_id, service_date, stop_id) DO UPDATE SET delay_seconds = EXCLUDED.delay_seconds",
+            [
+                ("demo-R11-0805", today - timedelta(days=1), "demo-sants", 12 * 60),
+                ("demo-R11-1835", today - timedelta(days=2), "demo-girona", 0),
+            ],
+        )
     pg.commit()
 
     # --- Redis: estacions per a la cerca (bloc 2) ----------------------------
