@@ -115,3 +115,19 @@ def test_phones_refreshing_after_a_notice():
     asyncio.run(describe(vote, lookup))
     assert asyncio.run(describe(refresh, lookup))["title"] == "Els mòbils que tenen obert el R11 de les 09:05 s'actualitzen sols"
     assert asyncio.run(describe(later, lookup))["title"] == "Algú obre la pantalla del R11 de les 09:05"
+
+
+def test_worker_rechecking_a_pending_report_is_quiet():
+    recheck = _story(
+        "reputation",
+        ["ZRANGEBYSCORE", "rep:pending", "-inf", "1795169237136", "WITHSCORES"],
+        ["TS.RANGE", "ts:delay:demo-R11-0905", "1", "2"],
+        ["HMGET", "train:demo-R11-0905", "status", "delay_s"],
+        ["ZMSCORE", "rep:ranking", "46"],
+        ["ZADD", "rep:pending", "XX", "1795169267136", "504"],
+    )
+    assert recheck["quiet"] and recheck["icon"] == "wait"
+    assert "puntualitat" not in recheck["title"]
+
+    new = _story("reputation", ["ZADD", "rep:pending", "NX", "1795169237136", "504"])
+    assert new["title"] == "Un report nou queda pendent de comprovar" and not new["quiet"]

@@ -38,7 +38,10 @@ log = logging.getLogger("reputation")
 # Quan es comprova cada report (es poden canviar per variable d'entorn per provar-ho)
 VERIFY_AFTER_S = int(os.getenv("REPUTATION_VERIFY_AFTER_S", "600"))    # 10 min: el que diu Renfe
 VOTES_WINDOW_S = int(os.getenv("REPUTATION_VOTES_WINDOW_S", "1800"))   # 30 min: temps per votar
-CHECK_EVERY_S = 5
+CHECK_EVERY_S = 5                                     # cada quant mira si hi ha algun report que ja toca
+# Si un report encara no es pot decidir (Renfe no en té dades o falten vots), quan s'hi torna.
+# 30 s normalment; amb finestres curtes de demo, més sovint.
+RECHECK_S = min(30, max(5, VOTES_WINDOW_S // 4))
 
 LATE_MIN = 5              # a partir d'aquí el tren "va tard" (el mateix que les estadístiques)
 CONSENSUS_MIN_WEIGHT = 2.0  # pes dels vots necessari per decidir (p. ex. 3 viatgers normals)
@@ -213,24 +216,23 @@ def apply(pg: psycopg.Connection, r: redis.Redis, report: Report, decision: Deci
 def enqueue(r: redis.Redis, event: dict[str, str]) -> None:
     """Apunta el report a la cua rep:pending amb l'hora en què s'ha de comprovar."""
     when = datetime.fromisoformat(event["ts"].replace("Z", "+00:00"))
-    wait = VERIFY_AFTER_S if event.get("category") in VERIFIABLE else VOTES_WINDOW_S
+    # Renfe: quan ja hi pugui haver la dada. Vots: aviat, per decidir tan bon punt n'hi hagi prou.
+    wait = VERIFY_AFTER_S if event.get("category") in VERIFIABLE else RECHECK_S
     r.zadd("rep:pending", {event["report_id"]: int((when.timestamp() + wait) * 1000)}, nx=True)
 
 
 def check_pending(pg: psycopg.Connection, r: redis.Redis) -> None:
+    """Comprova els reports als quals ja els toca (puntuació de rep:pending <= ara)."""
     now_ms = int(time.time() * 1000)
-    for member, due_ms in r.zrange("rep:pending", 0, -1, withscores=True):
+    for member, _due_ms in r.zrangebyscore("rep:pending", "-inf", now_ms, withscores=True):
         report = load_report(pg, int(member))
         if report is None or already_evaluated(pg, report.id):
             r.zrem("rep:pending", member)  # report esborrat o ja comprovat
             continue
-        due = now_ms >= due_ms
         deadline_ms = int(report.created_at.timestamp() * 1000) + max(VOTES_WINDOW_S, VERIFY_AFTER_S) * 1000
 
         decision = None
         if report.category in VERIFIABLE:
-            if not due:
-                continue  # Renfe té l'última paraula: s'espera a l'hora de comprovar-ho
             decision = decide_with_renfe(
                 report.category, report.observed_min,
                 official_delay_min(r, report.trip_id, report.created_at), is_cancelled(r, report.trip_id),
@@ -245,6 +247,9 @@ def check_pending(pg: psycopg.Connection, r: redis.Redis) -> None:
         elif now_ms >= deadline_ms:
             r.zrem("rep:pending", member)  # ha passat el temps i no s'ha pogut decidir: sense canvis
             log.info("Report %s (%s): sense prou dades per decidir-lo", report.id, report.category)
+        else:
+            # Encara no es pot decidir: es torna a mirar d'aquí a RECHECK_S (XX: només si encara hi és)
+            r.zadd("rep:pending", {member: now_ms + RECHECK_S * 1000}, xx=True)
 
 
 def main() -> None:

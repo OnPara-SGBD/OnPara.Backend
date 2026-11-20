@@ -284,6 +284,7 @@ async def describe(items: list[Item], lookup: Lookup) -> dict:
 
     trip_id = _trip_of(items)
     icon, title = "other", None
+    periodic = False  # el worker torna a mirar sense canviar res: s'amaga per defecte
 
     if client == "api" and by("XADD", "stream:reports"):
         fields = _pairs(by("HSET", "incident")[0].argv[2:]) if by("HSET", "incident") else {}
@@ -321,8 +322,11 @@ async def describe(items: list[Item], lookup: Lookup) -> dict:
         icon, title = "check", f"Comprovació automàtica: el report de {user} {verdict}"
     elif client == "api" and by("ZREM", "rep:ranking"):
         icon, title = "moderation", "Un administrador bloqueja un usuari: surt del rànquing"
-    elif client == "reputation" and by("ZADD", "rep:pending"):
+    elif client == "reputation" and any("XX" not in [a.upper() for a in i.argv] for i in by("ZADD", "rep:pending")):
         icon, title = "pending", "Un report nou queda pendent de comprovar"
+    elif client == "reputation" and by("ZADD", "rep:pending"):
+        icon, title = "wait", "El worker de reputació encara no pot decidir un report: hi tornarà d'aquí a una estona"
+        periodic = True
     elif by("SADD", "riders"):
         icon, title = "board", f"Algú diu que ha pujat al {await lookup.trip(trip_id)}"
     elif client == "history" and by("TS.ADD"):
@@ -344,12 +348,17 @@ async def describe(items: list[Item], lookup: Lookup) -> dict:
         icon, title = "ranking", "Algú mira quins trens arriben tard més sovint"
     elif by("ZREVRANK", "rep:ranking") or by("ZSCORE", "rep:ranking"):
         icon, title = "profile", "Algú mira el seu perfil i la seva reputació"
-    elif by("TS.RANGE"):
+    elif client == "api" and by("TS.RANGE"):
         icon, title = "chart", f"Algú mira la puntualitat del {await lookup.trip(trip_id)}"
     elif by("SUBSCRIBE") or by("PSUBSCRIBE"):
         icon, title = "connect", f"Un mòbil es connecta per rebre els avisos del {await lookup.trip(trip_id)} al moment"
-    elif all(i.event.quiet for i in items):
+    elif by("SET", "heartbeat"):
+        icon, title = "wait", "El recol·lector de Renfe avisa que està funcionant"
+        periodic = True
+    elif all(i.event.quiet for i in items) or client in ("reputation", "history", "notifier", "live"):
+        # Un worker que mira si té feina i no fa cap canvi
         icon, title = "wait", f"{_WHO.get(client, client)} mira si té feina pendent"
+        periodic = True
 
     for item in by("PUBLISH"):
         channel = item.event.key or ""
@@ -366,5 +375,5 @@ async def describe(items: list[Item], lookup: Lookup) -> dict:
         "steps": [{k: v for k, v in s.items() if k != "key"} for s in _steps(items)],
         "ms": round((last.t - first.t) * 1000, 2),
         "count": len(items),
-        "quiet": all(i.event.quiet for i in items),
+        "quiet": periodic or all(i.event.quiet for i in items),
     }

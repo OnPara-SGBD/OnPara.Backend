@@ -109,7 +109,7 @@ Membre `user_id`, puntuació = reputació actual entre 0 i 1. Un usuari nou val 
 
 ### `rep:pending` · Sorted Set · reports per comprovar
 
-Membre `report_id`, puntuació = quan s'ha de comprovar (ms Unix): l'hora del report més 10 minuts si Renfe ho pot confirmar (retard, puntual, cancel·lat) o més 30 minuts si depèn dels vots. Cada 5 segons el worker mira els pendents; els que es basen en vots es decideixen tan bon punt hi ha prou vots. Quan se'n decideix un, es treu amb `ZREM` (si hi hagués dos workers, només el que el treu l'aplica).
+Membre `report_id`, puntuació = quan s'ha de comprovar (ms Unix): l'hora del report més 10 minuts si Renfe ho pot confirmar (retard, puntual, cancel·lat) o més 30 segons si depèn dels vots. Cada 5 segons el worker agafa els que ja toquen (`ZRANGEBYSCORE rep:pending -inf <ara>`). Si un encara no es pot decidir, li posa la puntuació d'aquí a 30 segons (`ZADD ... XX`) i hi torna aleshores, fins que passen 30 minuts. Quan se'n decideix un, es treu amb `ZREM` (si hi hagués dos workers, només el que el treu l'aplica).
 
 ### `ingest:heartbeat` · String
 
