@@ -75,6 +75,28 @@ NOW_TRAINS = [
     ("demo-R11-ara-3", 100, "cancellat", 0, 0),    # cancel·lat
 ]
 
+# Taules dels trajectes habituals (bloc 2, RF-07), les mateixes que db/postgres/init.sql: una base de
+# dades creada abans de RF-07 no les té, i el seed no pot esperar que l'API les hagi creat
+HABITUALS_DDL = """
+CREATE TABLE IF NOT EXISTS habituals (
+    id                   bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    user_id              bigint NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    origin_stop_id       text NOT NULL REFERENCES stations (stop_id),
+    destination_stop_id  text NOT NULL REFERENCES stations (stop_id),
+    departure            time NOT NULL,
+    weekdays             smallint[] NOT NULL CHECK (cardinality(weekdays) BETWEEN 1 AND 7),
+    remind_min           smallint NOT NULL DEFAULT 15 CHECK (remind_min BETWEEN 0 AND 120),
+    created_at           timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (user_id, origin_stop_id, destination_stop_id, departure)
+);
+CREATE TABLE IF NOT EXISTS habitual_days (
+    habitual_id   bigint NOT NULL REFERENCES habituals (id) ON DELETE CASCADE,
+    service_date  date NOT NULL,
+    PRIMARY KEY (habitual_id, service_date)
+);
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS habitual_id bigint REFERENCES habituals (id) ON DELETE SET NULL;
+"""
+
 LIVE_TTL = 2 * 3600    # train:{trip_id}
 REPORT_TTL = 6 * 3600  # trip:{trip_id}:reports, incident:{id}, trip:{trip_id}:riders
 
@@ -94,6 +116,8 @@ def clean(pg: psycopg.Connection, r: redis.Redis) -> None:
         report_ids = [row[0] for row in cur.fetchall()]
         cur.execute("SELECT id FROM users WHERE lower(username) = ANY(%s)", (names,))
         user_ids = [row[0] for row in cur.fetchall()]
+        cur.execute("SELECT id FROM tickets WHERE user_id = ANY(%s)", (user_ids,))
+        ticket_ids = [str(row[0]) for row in cur.fetchall()]
         # Esborrar els usuaris esborra en cascada els seus trajectes, check-ins, reports i vots
         cur.execute("DELETE FROM users WHERE lower(username) = ANY(%s)", (names,))
         cur.execute("DELETE FROM reports WHERE trip_id LIKE 'demo-%'")
@@ -114,6 +138,9 @@ def clean(pg: psycopg.Connection, r: redis.Redis) -> None:
     r.zrem("trains:geo", *[trip_id(t) for t in TO_BCN + TO_GIRONA], *[n[0] for n in NOW_TRAINS])
     if user_ids:
         r.delete(*[f"user:{uid}:searches" for uid in user_ids])  # trajectes consultats (bloc 2)
+        r.delete(*[f"avisos:{uid}" for uid in user_ids])         # avisos enviats (bloc 2, RF-07)
+    if ticket_ids:
+        r.zrem("reminders:due", *ticket_ids)                     # avisos programats (bloc 2, RF-07)
     station_keys = list(r.scan_iter("station:demo-*"))
     if station_keys:
         r.delete(*station_keys)
@@ -333,6 +360,26 @@ def seed(pg: psycopg.Connection, r: redis.Redis) -> None:
             incidents.append((rid, alias, category, delay, comment, status, created, len(voters)))
         now_incidents = add_now_reports(cur, user_id, today, now)
 
+        # --- Trajecte habitual (bloc 2, RF-07) ---------------------------------
+        # "De dilluns a divendres, el de les 08:05", lligat als bitllets d'avui i de demà de la cartera
+        cur.execute(HABITUALS_DDL)
+        cur.execute(
+            "INSERT INTO habituals (user_id, origin_stop_id, destination_stop_id, departure, weekdays, remind_min) "
+            "VALUES (%s, 'demo-girona', 'demo-sants', '08:05', '{0,1,2,3,4}', 15) RETURNING id",
+            (user_id["demo"],),
+        )
+        habitual_id = cur.fetchone()[0]
+        habitual_days = [today, today + timedelta(days=1)]
+        cur.execute(
+            "UPDATE tickets SET habitual_id = %s WHERE user_id = %s AND trip_id = 'demo-R11-0805' AND service_date = ANY(%s)",
+            (habitual_id, user_id["demo"], habitual_days),
+        )
+        cur.executemany("INSERT INTO habitual_days VALUES (%s, %s)", [(habitual_id, d) for d in habitual_days])
+        cur.execute(
+            "SELECT trip_id, id FROM tickets WHERE user_id = %s AND trip_id LIKE 'demo-R11-ara-%%'", (user_id["demo"],)
+        )
+        now_tickets = dict(cur.fetchall())
+
         # --- Historial de reputació (bloc 4) ---------------------------------
         reputation = add_reputation_history(cur, user_id, today)
 
@@ -454,6 +501,21 @@ def seed(pg: psycopg.Connection, r: redis.Redis) -> None:
     pipe.zadd(f"user:{user_id['demo']}:searches",
               {member: int((now - timedelta(minutes=10 * order)).timestamp() * 1000) for member, order in searches.items()})
 
+    # Avisos abans de sortir (RF-07): un de ja enviat (el tren que porta +6 min) i un de programat
+    # 15 min abans que surti el següent, perquè a la demo se'n vegi arribar un en directe
+    sent = {
+        "id": f"{now_tickets['demo-R11-ara-1']}-{int(now.timestamp() * 1000)}",
+        "ticket_id": now_tickets["demo-R11-ara-1"], "trip_id": "demo-R11-ara-1",
+        "title": "El teu tren surt d'aquí 15 min",
+        "body": f"R11 {now_starts['demo-R11-ara-1'].astimezone(ZoneInfo('Europe/Madrid')):%H:%M} Girona → Barcelona-Sants"
+                " · porta +6 min",
+        "tone": "late", "created_at": iso(now - timedelta(minutes=2)),
+    }
+    pipe.lpush(f"avisos:{user_id['demo']}", json.dumps(sent, ensure_ascii=False))
+    pipe.expire(f"avisos:{user_id['demo']}", 2 * 24 * 3600)
+    remind_at = now_starts["demo-R11-ara-2"] - timedelta(minutes=15)
+    pipe.zadd("reminders:due", {str(now_tickets["demo-R11-ara-2"]): int(remind_at.timestamp() * 1000)})
+
     # --- Redis: reputació (bloc 4) -------------------------------------------
     pipe.zadd("rep:ranking", {str(user_id[u]): reputation.get(u, 0.5) for u, _ in USERS})
 
@@ -475,6 +537,8 @@ def seed(pg: psycopg.Connection, r: redis.Redis) -> None:
     print("  10 trajectes a la cartera de 'demo', 3 check-ins i 2 reports al tren demo-R11-0805")
     print("  Bloc 2: 3 trens que surten ara (+6 min amb 2 avisos, puntual i cancel·lat),")
     print("          2 trajectes propers (un escanejat), 1 anterior sense retard conegut i 3 consultats")
+    print("          1 trajecte habitual (feiners 08:05) i un avís programat 15 min abans del tren de "
+          f"les {now_starts['demo-R11-ara-2'].astimezone(ZoneInfo('Europe/Madrid')):%H:%M}")
     print(f"  Històric de retards: {HISTORY_WEEKS} setmanes, {delay_samples} mostres a ts:delay:demo-* i stop_delays")
     print(f"  Reputació: demo {reputation['demo']:.2f} (48 reports, 40 encerts), jordi {reputation['jordi']:.2f}, marta {reputation['marta']:.2f}")
     print(f"  Estat en directe a Redis durant {LIVE_TTL // 3600} h")
