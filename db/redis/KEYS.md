@@ -29,6 +29,9 @@ Totes les claus que fa servir OnPara, qui les escriu i quins camps tenen. Això 
 | `stations:popular` | Sorted Set | Bloc 2 (`GET /trips`) | Bloc 2 (`GET /stations/popular`) | No |
 | `user:{user_id}:counted:{origen}>{destí}` | String | Bloc 2 (`GET /trips`) | Bloc 2 | 6 h |
 | `cache:trips:{versió}:{origen}:{destí}:{dia}` | String (JSON) | Bloc 2 (`GET /trips`, la primera vegada) | Bloc 2 | 6 h |
+| `reminders:due` | Sorted Set | Bloc 2 (API, en guardar un tren a la cartera) | Bloc 2 (`workers/reminders.py`) | No, se'n treu cada avís quan s'envia |
+| `avisos:{user_id}` | List | Bloc 2 (`workers/reminders.py`) | Bloc 2 (`GET /avisos`) | 2 dies |
+| Canal `user:{user_id}:avisos` | Pub/Sub | Bloc 2 (`workers/reminders.py`) | Bloc 2 (WebSocket `/ws/avisos`) | — |
 | `capo:bench` | Sorted Set | Bloc 4 (pantalla "Sota el capó") | Bloc 4 | Només dura la comparació amb PostgreSQL |
 | `ts:delay:{trip_id}` | Time Series | Bloc 4 (`workers/history.py`) | Bloc 4 (estadístiques, rànquing de trens amb `TS.MRANGE`, previsió) | Retenció de 90 dies |
 
@@ -160,6 +163,20 @@ La pantalla torna a demanar els trens cada 30 s. `SET ... NX EX 21600`: només s
 Tots els trens d'un dia entre dues estacions, en JSON (`[[trip_id, dia, línia, color, destinació, sortida_s, arribada_s], ...]`). La consulta a PostgreSQL fa un JOIN de `stop_times` amb ella mateixa i el calendari; com que l'horari d'un dia no canvia, la primera vegada es guarda aquí amb `SET ... EX 21600` i les següents (qualsevol hora, qualsevol usuari) és un `GET`. El filtre per hora es fa a l'API sobre aquesta llista. El retard en directe no hi és mai: es llegeix de `train:{trip_id}` cada vegada.
 
 `{versió}` són els 12 primers caràcters de `horari:versio`: quan Renfe publica un horari nou, les claus canvien soles i les velles caduquen. `seed_demo.py` esborra les dels trens de prova. `GET /trips` diu d'on ha llegit l'horari a les capçaleres `X-Horari-Font` i `Server-Timing`, i `GET /trips/bench` compara les dues vies.
+
+### `reminders:due` · Sorted Set · cua d'avisos abans de sortir (RF-07)
+
+Membre = `tickets.id`, puntuació = quan s'ha d'avisar, en mil·lisegons Unix. L'API hi fa `ZADD` cada cop que es guarda un tren a la cartera (a mà, escanejat o per un trajecte habitual): 15 minuts abans de sortir, o els que hagi triat l'usuari a l'habitual. Si es treu el bitllet de la cartera, `ZREM`.
+
+El worker `ingest/workers/reminders.py` fa cada 5 s `ZRANGEBYSCORE reminders:due -inf <ara> LIMIT 0 50` i, per cada membre, `ZREM`: només qui el treu (resposta 1) l'envia, així cap avís surt dues vegades encara que hi hagi dos workers. És el patró de "cua de tasques programades" amb un Sorted Set.
+
+### `avisos:{user_id}` · List · els últims avisos enviats
+
+JSON de cada avís (`id`, `ticket_id`, `trip_id`, `title`, `body`, `tone`, `created_at`), el més nou primer: `LPUSH` + `LTRIM 0 19` + `EXPIRE` de 2 dies. `GET /avisos` en dona els 10 primers (per si l'app no estava oberta quan va arribar).
+
+### Canal `user:{user_id}:avisos` · Pub/Sub
+
+El mateix JSON, publicat al moment amb `PUBLISH`. El WebSocket `/ws/avisos?token=...` de l'API hi fa `SUBSCRIBE` i el reenvia a l'app, que el mostra a dalt de l'Inici i de la Cartera (i com a notificació del navegador, si l'usuari ho permet).
 
 ### Estacions a prop (RF-04): sense clau pròpia
 

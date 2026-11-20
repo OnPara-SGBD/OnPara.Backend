@@ -5,6 +5,8 @@ Claus de Redis del bloc (vegeu db/redis/KEYS.md):
 - user:{user_id}:searches (Sorted Set): trajectes consultats sense guardar (RF-10)
 - stations:popular (Sorted Set): quantes vegades s'ha buscat cada estació (RF-04)
 - cache:trips:{versió}:{origen}:{destí}:{dia} (String amb TTL): memòria cau dels trens d'un dia
+- reminders:due (Sorted Set): avisos programats, puntuació = quan s'ha d'avisar (RF-07)
+- avisos:{user_id} (List): els últims avisos enviats a l'usuari (els escriu ingest/workers/reminders.py)
 - user:{user_id}:counted:{origen}>{destí} (String amb TTL): per comptar cada cerca un sol cop
 - train:{trip_id} (Hash, l'escriu el bloc 1): només es llegeix, per al retard en directe
 
@@ -17,7 +19,7 @@ import statistics
 import time
 from contextvars import ContextVar
 from dataclasses import astuple, dataclass
-from datetime import date
+from datetime import date, time as clock
 
 from psycopg import errors
 from redis.commands.search.field import GeoField, TagField, TextField
@@ -337,6 +339,46 @@ async def get_recent_searches(user_id: int) -> list[tuple[str, str]]:
 
 # --- PostgreSQL: la cartera (tickets) (RF-06, RF-09) ----------------------------------
 
+# --- PostgreSQL: taules dels habituals (RF-07) ------------------------------------------
+#
+# Són a db/postgres/init.sql, però init.sql només s'executa amb una base de dades nova:
+# en una que ja existia, la primera crida les crea (tot és IF NOT EXISTS).
+
+_SCHEMA_SQL = """
+-- Trajectes habituals (bloc 2, RF-07): "Girona -> Sants, de dilluns a divendres, el de les 08:05"
+CREATE TABLE IF NOT EXISTS habituals (
+    id                   bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    user_id              bigint NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    origin_stop_id       text NOT NULL REFERENCES stations (stop_id),
+    destination_stop_id  text NOT NULL REFERENCES stations (stop_id),
+    departure            time NOT NULL,             -- hora de sortida de l'origen
+    weekdays             smallint[] NOT NULL CHECK (cardinality(weekdays) BETWEEN 1 AND 7),  -- 0 dilluns ... 6 diumenge
+    remind_min           smallint NOT NULL DEFAULT 15 CHECK (remind_min BETWEEN 0 AND 120),  -- avís, minuts abans
+    created_at           timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (user_id, origin_stop_id, destination_stop_id, departure)
+);
+
+-- Quins dies ja s'ha posat a la cartera el tren d'un habitual. Així, si l'usuari el treu, no torna
+CREATE TABLE IF NOT EXISTS habitual_days (
+    habitual_id   bigint NOT NULL REFERENCES habituals (id) ON DELETE CASCADE,
+    service_date  date NOT NULL,
+    PRIMARY KEY (habitual_id, service_date)
+);
+
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS habitual_id bigint REFERENCES habituals (id) ON DELETE SET NULL;
+"""
+_schema_ready = False
+
+
+async def ensure_schema() -> None:
+    global _schema_ready
+    if _schema_ready:
+        return
+    async with pool.connection(timeout=5) as conn:
+        await conn.execute(_SCHEMA_SQL)
+    _schema_ready = True
+
+
 class TicketExists(Exception):
     """L'usuari ja té aquest tren aquest dia a la cartera (UNIQUE de tickets)."""
 
@@ -357,6 +399,7 @@ class TicketRow:
     departure_s: int | None
     arrival_s: int | None
     final_delay_s: int | None  # de stop_delays, si el tren ja ha arribat i se sap
+    habitual_id: int | None = None  # si l'ha posat a la cartera un trajecte habitual (RF-07)
 
 
 _TICKET_SQL = """
@@ -372,7 +415,8 @@ _TICKET_SQL = """
                (SELECT d.delay_seconds FROM stop_delays d
                  WHERE d.trip_id = tk.trip_id AND d.service_date = tk.service_date
                  ORDER BY d.recorded_at DESC LIMIT 1)
-           )
+           ),
+           tk.habitual_id
       FROM tickets tk
       JOIN stations so ON so.stop_id = tk.origin_stop_id
       JOIN stations sd ON sd.stop_id = tk.destination_stop_id
@@ -389,6 +433,7 @@ _TICKET_SQL = """
 
 async def list_tickets(user_id: int, since: date) -> list[TicketRow]:
     """Els trajectes de la cartera des del dia `since` (els més antics no cal mostrar-los)."""
+    await ensure_schema()
     async with pool.connection(timeout=3) as conn:
         cur = await conn.execute(
             _TICKET_SQL + " WHERE tk.user_id = %s AND tk.service_date >= %s ORDER BY tk.service_date, a.departure_time",
@@ -399,6 +444,7 @@ async def list_tickets(user_id: int, since: date) -> list[TicketRow]:
 
 
 async def get_ticket(user_id: int, ticket_id: int) -> TicketRow | None:
+    await ensure_schema()
     async with pool.connection(timeout=3) as conn:
         cur = await conn.execute(_TICKET_SQL + " WHERE tk.user_id = %s AND tk.id = %s", (user_id, ticket_id))
         row = await cur.fetchone()
@@ -437,6 +483,132 @@ async def create_ticket(
     except errors.UniqueViolation as exc:
         raise TicketExists(trip_id) from exc
     return int(row[0])
+
+
+async def create_habitual_ticket(
+    user_id: int, habitual_id: int, trip_id: str, service_date: date, origin: str, destination: str
+) -> int | None:
+    """El tren d'un habitual, a la cartera. None si ja hi era (l'usuari l'havia afegit a mà)."""
+    async with pool.connection(timeout=3) as conn:
+        cur = await conn.execute(
+            """
+            INSERT INTO tickets (user_id, trip_id, service_date, origin_stop_id, destination_stop_id, habitual_id)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            ON CONFLICT (user_id, trip_id, service_date) DO NOTHING
+            RETURNING id
+            """,
+            (user_id, trip_id, service_date, origin, destination, habitual_id),
+        )
+        row = await cur.fetchone()
+    return int(row[0]) if row else None
+
+
+# --- PostgreSQL: trajectes habituals (RF-07) --------------------------------------------
+
+@dataclass(frozen=True)
+class HabitualRow:
+    id: int
+    origin_id: str
+    origin_name: str
+    destination_id: str
+    destination_name: str
+    departure: clock
+    weekdays: list[int]
+    remind_min: int
+
+
+class HabitualExists(Exception):
+    """L'usuari ja té aquest habitual (mateix trajecte i hora)."""
+
+
+_HABITUAL_SQL = """
+    SELECT h.id, h.origin_stop_id, so.name, h.destination_stop_id, sd.name, h.departure, h.weekdays, h.remind_min
+      FROM habituals h
+      JOIN stations so ON so.stop_id = h.origin_stop_id
+      JOIN stations sd ON sd.stop_id = h.destination_stop_id
+"""
+
+
+async def list_habituals(user_id: int) -> list[HabitualRow]:
+    await ensure_schema()
+    async with pool.connection(timeout=3) as conn:
+        cur = await conn.execute(_HABITUAL_SQL + " WHERE h.user_id = %s ORDER BY h.departure", (user_id,))
+        return [HabitualRow(*row) for row in await cur.fetchall()]
+
+
+async def create_habitual(
+    user_id: int, origin: str, destination: str, departure: clock, weekdays: list[int], remind_min: int
+) -> int:
+    await ensure_schema()
+    try:
+        async with pool.connection(timeout=3) as conn:
+            cur = await conn.execute(
+                """
+                INSERT INTO habituals (user_id, origin_stop_id, destination_stop_id, departure, weekdays, remind_min)
+                VALUES (%s, %s, %s, %s, %s, %s) RETURNING id
+                """,
+                (user_id, origin, destination, departure, weekdays, remind_min),
+            )
+            row = await cur.fetchone()
+    except errors.UniqueViolation as exc:
+        raise HabitualExists from exc
+    return int(row[0])
+
+
+async def delete_habitual(user_id: int, habitual_id: int) -> bool:
+    await ensure_schema()
+    async with pool.connection(timeout=3) as conn:
+        cur = await conn.execute("DELETE FROM habituals WHERE id = %s AND user_id = %s", (habitual_id, user_id))
+        return cur.rowcount > 0
+
+
+async def pending_habituals(user_id: int, day: date) -> list[HabitualRow]:
+    """Els habituals que toquen aquest dia de la setmana i que encara no s'han posat a la cartera."""
+    await ensure_schema()
+    async with pool.connection(timeout=3) as conn:
+        cur = await conn.execute(
+            _HABITUAL_SQL + """
+             WHERE h.user_id = %(user)s
+               AND (extract(isodow FROM %(day)s::date)::int - 1) = ANY (h.weekdays)
+               AND NOT EXISTS (SELECT 1 FROM habitual_days hd WHERE hd.habitual_id = h.id AND hd.service_date = %(day)s)
+            """,
+            {"user": user_id, "day": day},
+        )
+        return [HabitualRow(*row) for row in await cur.fetchall()]
+
+
+async def mark_habitual_day(habitual_id: int, day: date) -> None:
+    async with pool.connection(timeout=3) as conn:
+        await conn.execute(
+            "INSERT INTO habitual_days (habitual_id, service_date) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+            (habitual_id, day),
+        )
+
+
+# --- Redis: avisos abans de sortir (RF-07) -----------------------------------------------
+#
+# reminders:due és una cua d'avisos programats: membre = id del bitllet, puntuació = quan
+# s'ha d'avisar (ms). El worker ingest/workers/reminders.py fa ZRANGEBYSCORE fins a ara,
+# en treu cadascun amb ZREM (només un worker el pot treure) i l'envia (PUBLISH + LPUSH).
+
+REMINDERS_KEY = "reminders:due"
+AVISOS_KEEP = 20
+
+
+async def schedule_reminder(ticket_id: int, when_ms: int) -> None:
+    await redis.zadd(REMINDERS_KEY, {str(ticket_id): when_ms})
+
+
+async def cancel_reminder(ticket_id: int) -> None:
+    await redis.zrem(REMINDERS_KEY, str(ticket_id))
+
+
+async def recent_avisos(user_id: int, limit: int) -> list[dict]:
+    return [json.loads(raw) for raw in await redis.lrange(f"avisos:{user_id}", 0, limit - 1)]
+
+
+def avisos_channel(user_id: int) -> str:
+    return f"user:{user_id}:avisos"
 
 
 async def delete_ticket(user_id: int, ticket_id: int) -> bool:

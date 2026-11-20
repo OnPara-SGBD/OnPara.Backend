@@ -3,8 +3,8 @@
 El frontend en genera els tipus amb `npm run gen:api`.
 """
 
-from datetime import date, datetime
-from typing import Literal
+from datetime import date, datetime, time
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -122,3 +122,42 @@ class TicketOut(BaseModel):
     reports: int = Field(
         default=0, description="Avisos dels viatgers en aquest tren les últimes hores (bloc 3). Només els d'avui"
     )
+    habitual: bool = Field(default=False, description="Si l'ha posat a la cartera un trajecte habitual (RF-07)")
+
+
+Weekday = Annotated[int, Field(ge=0, le=6)]
+
+
+class HabitualIn(BaseModel):
+    """Un trajecte que l'usuari fa sovint: cada dia triat, el tren d'aquella hora va sol a la cartera (RF-07)."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    origin_stop_id: str = Field(min_length=1, max_length=50, examples=["79300"])
+    destination_stop_id: str = Field(min_length=1, max_length=50, examples=["71801"])
+    departure: time = Field(description="Hora de sortida de l'origen, HH:MM", examples=["08:05"])
+    weekdays: list[Weekday] = Field(
+        min_length=1, max_length=7, description="Dies de la setmana: 0 dilluns ... 6 diumenge", examples=[[0, 1, 2, 3, 4]]
+    )
+    remind_min: int = Field(default=15, ge=0, le=120, description="Quants minuts abans avisar (0: no avisar)")
+
+
+class HabitualOut(BaseModel):
+    id: int
+    origin: StationRef
+    destination: StationRef
+    departure: str = Field(examples=["08:05"])
+    weekdays: list[int]
+    remind_min: int
+
+
+class AvisOut(BaseModel):
+    """Un avís abans de sortir (RF-07), el mateix que arriba pel WebSocket /ws/avisos."""
+
+    id: str
+    ticket_id: int
+    trip_id: str
+    title: str = Field(examples=["El teu tren surt d'aquí 15 min"])
+    body: str = Field(examples=["R11 08:05 Girona → Barcelona-Sants · porta +7 min, sortirà a les 08:12"])
+    tone: Literal["ok", "late", "cancelled", "unknown"]
+    created_at: str

@@ -94,6 +94,26 @@ def test_popular_stations(client, monkeypatch):
     ]
 
 
+@pytest.fixture(autouse=True)
+def no_habituals_nor_reminders(monkeypatch):
+    """Aquests tests no són dels habituals (test_habituals.py): cap habitual pendent i avisos sense Redis."""
+    scheduled = []
+
+    async def pending(user_id, day):
+        return []
+
+    async def schedule(ticket_id, when_ms):
+        scheduled.append(("schedule", ticket_id, when_ms))
+
+    async def cancel(ticket_id):
+        scheduled.append(("cancel", ticket_id))
+
+    monkeypatch.setattr(trajectes_repo, "pending_habituals", pending)
+    monkeypatch.setattr(trajectes_repo, "schedule_reminder", schedule)
+    monkeypatch.setattr(trajectes_repo, "cancel_reminder", cancel)
+    return scheduled
+
+
 # --- Trens d'un trajecte (RF-05) -------------------------------------------------
 
 def test_hhmm_handles_gtfs_hours_after_midnight():

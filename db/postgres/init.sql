@@ -133,6 +133,28 @@ CREATE TABLE tickets (
     UNIQUE (user_id, trip_id, service_date)
 );
 
+-- Trajectes habituals (bloc 2, RF-07): "Girona -> Sants, de dilluns a divendres, el de les 08:05"
+CREATE TABLE IF NOT EXISTS habituals (
+    id                   bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    user_id              bigint NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    origin_stop_id       text NOT NULL REFERENCES stations (stop_id),
+    destination_stop_id  text NOT NULL REFERENCES stations (stop_id),
+    departure            time NOT NULL,             -- hora de sortida de l'origen
+    weekdays             smallint[] NOT NULL CHECK (cardinality(weekdays) BETWEEN 1 AND 7),  -- 0 dilluns ... 6 diumenge
+    remind_min           smallint NOT NULL DEFAULT 15 CHECK (remind_min BETWEEN 0 AND 120),  -- avís, minuts abans
+    created_at           timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (user_id, origin_stop_id, destination_stop_id, departure)
+);
+
+-- Quins dies ja s'ha posat a la cartera el tren d'un habitual. Així, si l'usuari el treu, no torna
+CREATE TABLE IF NOT EXISTS habitual_days (
+    habitual_id   bigint NOT NULL REFERENCES habituals (id) ON DELETE CASCADE,
+    service_date  date NOT NULL,
+    PRIMARY KEY (habitual_id, service_date)
+);
+
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS habitual_id bigint REFERENCES habituals (id) ON DELETE SET NULL;
+
 -- "He pujat" (RF-16); gps_verified si era a menys de 200 m del tren (RF-17)
 CREATE TABLE checkins (
     id            bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

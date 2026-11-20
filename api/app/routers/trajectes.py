@@ -11,6 +11,11 @@
 - POST   /tickets                guardar un tren a la cartera (RF-06)
 - DELETE /tickets/{ticket_id}    treure'l de la cartera
 - POST   /tickets/scan           llegir l'origen, la destinació i l'hora d'una foto del bitllet (RF-08)
+- GET    /habituals              els meus trajectes habituals (RF-07)
+- POST   /habituals              cada dia triat, el tren d'aquella hora va sol a la cartera (RF-07)
+- DELETE /habituals/{id}         deixar de fer-lo
+- GET    /avisos                 els últims avisos abans de sortir (RF-07)
+- WS     /ws/avisos?token=       els avisos en directe (Pub/Sub de Redis)
 
 Cada endpoint crida el servei del bloc (app/services/trajectes.py).
 """
@@ -18,15 +23,22 @@ Cada endpoint crida el servei del bloc (app/services/trajectes.py).
 from datetime import date, time
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
+import asyncio
+import contextlib
+
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, WebSocket, WebSocketDisconnect, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.auth import CurrentUser, current_user
 from app.config import settings
-from app.repositories.trajectes_repo import TicketExists, horari_timing
+from app.repositories.redis_repo import redis
+from app.repositories.trajectes_repo import HabitualExists, TicketExists, avisos_channel, horari_timing
 from app.repositories import trajectes_repo
 from app.schemas.trajectes import (
+    AvisOut,
+    HabitualIn,
+    HabitualOut,
     HorariBenchOut,
     RecentSearchOut,
     StationNearOut,
@@ -40,6 +52,7 @@ from app.schemas.trajectes import (
 )
 from app.services import ocr
 from app.services import trajectes as service
+from app.services import usuaris as usuaris_service
 
 router = APIRouter(tags=["Bloc 2 · Horaris, trajectes i cartera"])
 
@@ -188,6 +201,81 @@ async def scan_ticket(user: UserDep, photo: Annotated[UploadFile, File(descripti
         service_date=scan.day,
         departure=scan.departure.strftime("%H:%M") if scan.departure else None,
     )
+
+
+# --- Trajectes habituals i avisos (RF-07) -------------------------------------------------
+
+@router.get("/habituals", summary="Els meus trajectes habituals (RF-07)")
+async def list_habituals(user: UserDep) -> list[HabitualOut]:
+    return await service.list_habituals(user.id)
+
+
+@router.post(
+    "/habituals",
+    status_code=status.HTTP_201_CREATED,
+    summary="Fer habitual un trajecte: cada dia triat, el tren d'aquella hora va sol a la cartera (RF-07)",
+    responses={409: {"description": "Ja el tens"}, 422: {"description": "Cap dia triat surt un tren a aquella hora"}},
+)
+async def create_habitual(body: HabitualIn, user: UserDep) -> HabitualOut:
+    if body.origin_stop_id == body.destination_stop_id:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "L'origen i la destinació són la mateixa estació.")
+    try:
+        return await service.create_habitual(user.id, body)
+    except service.NoTrainAtThatTime:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "Cap dels dies triats surt un tren a aquella hora."
+        ) from None
+    except HabitualExists:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Ja tens aquest trajecte com a habitual.") from None
+
+
+@router.delete("/habituals/{habitual_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Deixar de fer-lo habitual")
+async def delete_habitual(habitual_id: int, user: UserDep) -> Response:
+    try:
+        await service.delete_habitual(user.id, habitual_id)
+    except service.HabitualNotFound:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Aquest habitual no és teu.") from None
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/avisos", summary="Els últims avisos abans de sortir (RF-07)")
+async def list_avisos(user: UserDep) -> list[AvisOut]:
+    return await service.list_avisos(user.id)
+
+
+@router.websocket("/ws/avisos")
+async def avisos_ws(websocket: WebSocket, token: str = "") -> None:
+    """Els avisos en directe: SUBSCRIBE user:{id}:avisos i reenviar cada missatge (JSON d'AvisOut).
+
+    El navegador no pot posar capçaleres a un WebSocket: el token va a l'adreça (?token=...).
+    """
+    try:
+        user = await usuaris_service.user_from_token(token)
+    except (usuaris_service.InvalidToken, usuaris_service.BlockedUser):
+        await websocket.close(code=4401)
+        return
+    await websocket.accept()
+    pubsub = redis.pubsub()
+    await pubsub.subscribe(avisos_channel(user.id))
+
+    async def forward() -> None:
+        async for message in pubsub.listen():
+            if message.get("type") == "message":
+                await websocket.send_text(message["data"])
+
+    async def until_closed() -> None:
+        with contextlib.suppress(WebSocketDisconnect):
+            while True:
+                await websocket.receive_text()
+
+    tasks = [asyncio.create_task(forward()), asyncio.create_task(until_closed())]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await pubsub.unsubscribe()
+        await pubsub.aclose()
 
 
 @router.delete(
