@@ -208,6 +208,87 @@ _TRIPS_SQL = f"""
 """
 
 
+# Trajectes amb un transbord (RF-05): origen -> X amb un tren, X -> destinació amb un altre.
+# leg1: els trens que surten de l'origen a partir de l'hora i les parades per on passen després.
+# leg2: els trens que arriben a la destinació i les parades per on passen abans.
+# Es creuen per l'estació X, amb temps per canviar d'andana (min_change) i sense esperar massa
+# (max_wait). Per a cada primer tren es queda la combinació que arriba abans (DISTINCT ON).
+_TRANSFERS_SQL = f"""
+    WITH services AS ({_SERVICES_SQL}),
+    leg1 AS (
+        SELECT a.trip_id, a.departure_time AS dep, b.stop_id AS x, b.arrival_time AS arr_x
+          FROM stop_times a
+          JOIN stop_times b ON b.trip_id = a.trip_id AND b.stop_sequence > a.stop_sequence
+          JOIN trips t      ON t.trip_id = a.trip_id
+         WHERE a.stop_id = %(origin)s
+           AND a.departure_time >= make_interval(secs => %(after)s)
+           AND b.stop_id NOT IN (%(origin)s, %(destination)s)
+           AND t.service_id IN (SELECT service_id FROM services)
+    ),
+    leg2 AS (
+        SELECT c.trip_id, c.stop_id AS x, c.departure_time AS dep_x, d.arrival_time AS arr
+          FROM stop_times c
+          JOIN stop_times d ON d.trip_id = c.trip_id AND d.stop_sequence > c.stop_sequence
+          JOIN trips t      ON t.trip_id = c.trip_id
+         WHERE d.stop_id = %(destination)s
+           AND c.stop_id NOT IN (%(origin)s, %(destination)s)
+           AND t.service_id IN (SELECT service_id FROM services)
+    ),
+    best AS (
+        SELECT DISTINCT ON (l1.trip_id)
+               l1.trip_id AS t1, l1.dep, l1.x, l1.arr_x, l2.trip_id AS t2, l2.dep_x, l2.arr
+          FROM leg1 l1
+          JOIN leg2 l2 ON l2.x = l1.x
+                      AND l2.trip_id <> l1.trip_id
+                      AND l2.dep_x >= l1.arr_x + make_interval(secs => %(min_change)s)
+                      AND l2.dep_x <= l1.arr_x + make_interval(secs => %(max_wait)s)
+         ORDER BY l1.trip_id, l2.arr, l2.dep_x DESC
+    )
+    SELECT best.t1, r1.short_name, r1.color, t1.headsign,
+           extract(epoch FROM best.dep)::int, extract(epoch FROM best.arr_x)::int,
+           best.x, sx.name,
+           best.t2, r2.short_name, r2.color, t2.headsign,
+           extract(epoch FROM best.dep_x)::int, extract(epoch FROM best.arr)::int
+      FROM best
+      JOIN trips t1    ON t1.trip_id = best.t1
+      JOIN routes r1   ON r1.route_id = t1.route_id
+      JOIN trips t2    ON t2.trip_id = best.t2
+      JOIN routes r2   ON r2.route_id = t2.route_id
+      JOIN stations sx ON sx.stop_id = best.x
+     ORDER BY best.arr, best.dep DESC
+     LIMIT %(limit)s
+"""
+
+
+@dataclass(frozen=True)
+class TransferRow:
+    leg1: TripRow       # de l'origen a l'estació de transbord
+    station_id: str
+    station_name: str
+    leg2: TripRow       # de l'estació de transbord a la destinació
+
+
+async def find_transfers(
+    origin: str, destination: str, day: date, after_s: int, min_change_s: int, max_wait_s: int, limit: int
+) -> list[TransferRow]:
+    async with pool.connection(timeout=5) as conn:
+        cur = await conn.execute(
+            _TRANSFERS_SQL,
+            {"origin": origin, "destination": destination, "day": day, "after": after_s,
+             "min_change": min_change_s, "max_wait": max_wait_s, "limit": limit},
+        )
+        rows = await cur.fetchall()
+    return [
+        TransferRow(
+            leg1=TripRow(t1, day, route1, color1, head1, dep1, arr_x),
+            station_id=x,
+            station_name=x_name,
+            leg2=TripRow(t2, day, route2, color2, head2, dep_x, arr2),
+        )
+        for t1, route1, color1, head1, dep1, arr_x, x, x_name, t2, route2, color2, head2, dep_x, arr2 in rows
+    ]
+
+
 DAY_LIMIT = 2000  # tots els trens d'un dia entre dues estacions (a Rodalies no n'hi ha ni 200)
 
 

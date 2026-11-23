@@ -29,6 +29,7 @@ from app.schemas.trajectes import (
     RecentSearchOut,
     StationOut,
     StationRef,
+    TransferOut,
     TicketIn,
     TicketOut,
     TripOptionOut,
@@ -197,6 +198,70 @@ async def find_trips(
         options = [o for o in options if still_to_leave(o, now)]
     options.sort(key=lambda o: o.departure_at)
     return options[:limit]
+
+
+# --- Trajectes amb un transbord (RF-05) -----------------------------------------------------
+
+MIN_CHANGE_S = 3 * 60      # temps mínim per canviar d'andana
+MAX_WAIT_S = 60 * 60       # no es proposa esperar més d'una hora el segon tren
+AT_RISK_CHANGE_S = 2 * 60  # amb menys d'això per canviar (comptant els retards), es marca "en risc"
+TRANSFER_RESULTS = 5
+
+
+def _delay(state: dict[str, str] | None) -> int:
+    live = live_from(state)
+    return max(live.delay_s or 0, 0) if live else 0
+
+
+async def find_transfers(
+    origin: str, destination: str, day: date | None = None, after: time | None = None
+) -> list[TransferOut]:
+    """Trajectes amb un canvi de tren, quan entre les dues estacions no n'hi ha cap de directe.
+
+    Per a cada tren que surt de l'origen, la combinació que arriba abans a la destinació.
+    Amb el retard en directe dels dos trens, es diu si el transbord està en risc.
+    """
+    now = now_local()
+    today = now.date()
+    day = day or today
+    from_now = day == today and after is None
+    if from_now:
+        start = max(now.hour * 3600 + now.minute * 60 - LOOKBACK_S, 0)
+    else:
+        start = after.hour * 3600 + after.minute * 60 if after else 0
+
+    rows = await trajectes_repo.find_transfers(
+        origin, destination, day, start, MIN_CHANGE_S, MAX_WAIT_S, TRANSFER_RESULTS * 3
+    )
+    states = await trajectes_repo.live_states(sorted({r.leg1.trip_id for r in rows} | {r.leg2.trip_id for r in rows}))
+
+    options: list[TransferOut] = []
+    seen_second: set[str] = set()
+    for row in rows:
+        first = trip_option(row.leg1, states.get(row.leg1.trip_id))
+        second = trip_option(row.leg2, states.get(row.leg2.trip_id))
+        if from_now and not still_to_leave(first, now):
+            continue
+        if row.leg2.trip_id in seen_second:
+            continue  # dos primers trens que porten al mateix segon: el que surt més tard (esperes menys)
+        seen_second.add(row.leg2.trip_id)
+        # Hi arribes a temps? arribada del primer + el seu retard vs. sortida del segon + el seu retard
+        margin = (row.leg2.departure_s + _delay(states.get(row.leg2.trip_id))) - (
+            row.leg1.arrival_s + _delay(states.get(row.leg1.trip_id))
+        )
+        options.append(
+            TransferOut(
+                legs=[first, second],
+                transfer=StationRef(stop_id=row.station_id, name=row.station_name),
+                wait_min=(row.leg2.departure_s - row.leg1.arrival_s) // 60,
+                departure=first.departure,
+                arrival=second.arrival,
+                duration_min=(row.leg2.arrival_s - row.leg1.departure_s) // 60,
+                at_risk=margin < AT_RISK_CHANGE_S,
+            )
+        )
+    options.sort(key=lambda o: o.legs[0].departure_at)
+    return options[:TRANSFER_RESULTS]
 
 
 NEXT_TRIP_DAYS = 14  # fins a quants dies endavant es busca el proper tren

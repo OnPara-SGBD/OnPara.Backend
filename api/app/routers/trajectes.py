@@ -5,6 +5,7 @@
 - GET    /stations/popular       les estacions més buscades (RF-04)
 - GET    /trips?from=&to=        trens que fan un trajecte a partir d'ara (RF-05)
 - GET    /trips/next             el proper tren disponible, si la cerca surt buida (RF-05)
+- GET    /trips/transfers        trajectes amb un transbord, si no n'hi ha cap de directe (RF-05)
 - GET    /trips/bench            l'horari llegit de PostgreSQL i de la memòria cau de Redis: quant tarda
 - GET    /trips/recent           trajectes que he consultat sense guardar (RF-10)
 - GET    /tickets                la meva cartera: avui, propers i anteriors (RF-06, RF-09)
@@ -50,6 +51,7 @@ from app.schemas.trajectes import (
     TicketIn,
     TicketOut,
     TicketScanOut,
+    TransferOut,
     TripOptionOut,
 )
 from app.services import ocr
@@ -102,6 +104,18 @@ async def search_stations(
 @router.get("/trips/recent", summary="Trajectes que he consultat sense guardar-los (RF-10)")
 async def recent_trips(user: UserDep) -> list[RecentSearchOut]:
     return await service.recent_searches(user.id)
+
+
+@router.get("/trips/transfers", summary="Trajectes amb un transbord, per quan no hi ha tren directe (RF-05)")
+async def find_transfers(
+    origin: Annotated[str, Query(alias="from", min_length=1, max_length=50, description="stop_id de l'origen")],
+    destination: Annotated[str, Query(alias="to", min_length=1, max_length=50, description="stop_id de la destinació")],
+    day: Annotated[date | None, Query(alias="date", description="Un altre dia (per defecte, avui a partir d'ara)")] = None,
+    after: Annotated[time | None, Query(description="A partir d'aquesta hora, HH:MM (per defecte, ara)")] = None,
+) -> list[TransferOut]:
+    if origin == destination:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "L'origen i la destinació són la mateixa estació.")
+    return await service.find_transfers(origin, destination, day, after)
 
 
 @router.get("/trips/next", summary="El proper tren disponible d'un trajecte, fins a 14 dies endavant (RF-05)")

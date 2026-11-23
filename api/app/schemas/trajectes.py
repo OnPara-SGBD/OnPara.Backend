@@ -56,6 +56,20 @@ class TripOptionOut(BaseModel):
     live: LiveOut | None = Field(default=None, description="Null si Renfe encara no en dona dades")
 
 
+class TransferOut(BaseModel):
+    """Un trajecte amb un transbord (RF-05): dos trens i on es canvia."""
+
+    legs: list[TripOptionOut] = Field(description="Els dos trens, en ordre: fins al transbord i des del transbord")
+    transfer: StationRef = Field(description="L'estació on es canvia de tren")
+    wait_min: int = Field(description="Minuts d'espera a l'estació de transbord, segons l'horari")
+    departure: str = Field(examples=["08:12"])
+    arrival: str = Field(examples=["09:40"])
+    duration_min: int
+    at_risk: bool = Field(
+        description="Amb el retard en directe, potser no s'arriba a temps al segon tren (menys de 2 min per canviar)"
+    )
+
+
 class HorariBenchOut(BaseModel):
     """La mateixa consulta de l'horari feta a PostgreSQL i llegida de la memòria cau de Redis."""
 
