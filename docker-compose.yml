@@ -175,7 +175,21 @@ services:
         condition: service_healthy
       postgres:
         condition: service_healthy
-
+  # Bloc 3 · Worker d'avisos: stream:feed -> Pub/Sub trip:{trip_id}
+  notifier:
+    build: ./ingest
+    command: ["python", "-u", "-m", "workers.notifier"]
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      DATABASE_URL: postgresql://${POSTGRES_USER:-onpara}:${POSTGRES_PASSWORD:-onpara}@postgres:5432/${POSTGRES_DB:-onpara}
+    volumes:
+      - ./ingest:/code
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
   # RedisInsight: per veure les claus i els streams de Redis des del navegador
   redisinsight:
     image: redis/redisinsight:latest

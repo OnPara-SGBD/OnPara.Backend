@@ -1,8 +1,4 @@
-"""Bloc 3 · Reports i temps real: lògica de negoci.
-
-Els endpoints de routers/reports.py criden aquestes funcions, i aquestes criden
-repositories/reports_repo.py per llegir i escriure a Redis i PostgreSQL.
-"""
+# Logica de check-ins, reports, vots i parades
 
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -12,6 +8,7 @@ from fastapi import HTTPException, status
 from app.auth import CurrentUser
 from app.repositories import reports_repo
 from app.schemas.reports import (
+    CheckinIn,
     CheckinOut,
     ReportIn,
     ReportOut,
@@ -21,7 +18,6 @@ from app.schemas.reports import (
     VoteOut,
 )
 
-# Límit antispam (RF-22): 5 reports cada 10 minuts per usuari
 RATE_LIMIT_MAX = 5
 LOCAL_TZ = ZoneInfo("Europe/Madrid")
 
@@ -31,7 +27,7 @@ def _today():
 
 
 def _format_hhmm(total_seconds: int) -> str:
-    """Formata segons des de mitjanit a HH:MM (suporta hores GTFS >= 24:00)."""
+    # GTFS pot tenir hores >= 24:00 (trens nocturns)
     minutes = (total_seconds // 60) % (24 * 60)
     hours, mins = divmod(minutes, 60)
     return f"{hours:02d}:{mins:02d}"
@@ -57,14 +53,28 @@ def _incident_to_out(item: dict[str, str], my_vote: int | None = None) -> Report
     )
 
 
-async def checkin(trip_id: str, user: CurrentUser) -> CheckinOut:
-    already, riders = await reports_repo.add_checkin(user.id, trip_id, _today())
+async def checkin(trip_id: str, user: CurrentUser, data: CheckinIn | None = None) -> CheckinOut:
+    near = False
+    if data is not None:
+        near = await reports_repo.is_near_train(trip_id, data.lat, data.lon)
+
+    already, riders, gps_verified = await reports_repo.add_checkin(
+        user.id,
+        trip_id,
+        _today(),
+        gps_verified=near,
+    )
     if not already:
         await reports_repo.publish_trip_event(
             trip_id,
             {"type": "riders", "trip_id": trip_id, "riders": riders},
         )
-    return CheckinOut(trip_id=trip_id, riders=riders, already=already)
+    return CheckinOut(
+        trip_id=trip_id,
+        riders=riders,
+        already=already,
+        gps_verified=gps_verified,
+    )
 
 
 async def create_report(data: ReportIn, user: CurrentUser) -> ReportOut:
@@ -75,15 +85,21 @@ async def create_report(data: ReportIn, user: CurrentUser) -> ReportOut:
             "Massa reports en poc temps (màxim 5 cada 10 minuts).",
         )
 
+    today = _today()
+    gps_verified = await reports_repo.has_verified_checkin(user.id, data.trip_id, today)
+    if not gps_verified and data.lat is not None and data.lon is not None:
+        gps_verified = await reports_repo.is_near_train(data.trip_id, data.lat, data.lon)
+
     comment = data.comment if data.comment else None
     incident = await reports_repo.create_report(
         user_id=user.id,
         alias=user.username,
         trip_id=data.trip_id,
-        service_date=_today(),
+        service_date=today,
         category=data.category,
         observed_delay_min=data.observed_delay_min,
         comment=comment,
+        gps_verified=gps_verified,
     )
     await reports_repo.publish_trip_event(
         data.trip_id,
@@ -134,6 +150,7 @@ async def get_train_stops(trip_id: str, user: CurrentUser) -> TrainStopsOut:
     route, headsign = header
     live_raw = await reports_repo.get_train_live(trip_id)
     riders, checked_in = await reports_repo.riders_info(trip_id, user.id)
+    gps_verified = await reports_repo.has_verified_checkin(user.id, trip_id, _today())
 
     live: TrainLive | None = None
     delay_s: int | None = None
@@ -151,7 +168,6 @@ async def get_train_stops(trip_id: str, user: CurrentUser) -> TrainStopsOut:
             updated_at=live_raw.get("updated_at"),
         )
 
-    # Marquem com a passades les parades anteriors a next_stop_id
     next_index = next((i for i, s in enumerate(raw_stops) if s[1] == next_stop_id), None)
 
     stops: list[StopOut] = []
@@ -182,5 +198,6 @@ async def get_train_stops(trip_id: str, user: CurrentUser) -> TrainStopsOut:
         live=live,
         riders=riders,
         checked_in=checked_in,
+        gps_verified=gps_verified,
         stops=stops,
     )

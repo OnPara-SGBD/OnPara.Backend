@@ -1,13 +1,4 @@
-"""Bloc 3 · Reports i temps real: endpoints de l'API.
-
-Endpoints:
-- POST /trips/{trip_id}/checkin   (RF-16)
-- GET  /trips/{trip_id}/reports   (RF-20, RF-27)
-- POST /reports                   (RF-18, RF-19, RF-21, RF-22, RNF-10)
-- POST /reports/{report_id}/vote  (RF-20)
-- GET  /trains/{trip_id}/stops    (RF-12)
-- WS   /ws/trips/{trip_id}        (RD-05, RF-34, RNF-02)
-"""
+# Endpoints de reports, check-in, vots, parades i WebSocket
 
 import asyncio
 from typing import Annotated
@@ -17,7 +8,15 @@ from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect, status
 from app.auth import CurrentUser, current_user
 from app.repositories import reports_repo
 from app.repositories.redis_repo import redis
-from app.schemas.reports import CheckinOut, ReportIn, ReportOut, TrainStopsOut, VoteIn, VoteOut
+from app.schemas.reports import (
+    CheckinIn,
+    CheckinOut,
+    ReportIn,
+    ReportOut,
+    TrainStopsOut,
+    VoteIn,
+    VoteOut,
+)
 from app.services import reports as service
 
 router = APIRouter(tags=["Bloc 3 · Reports i temps real"])
@@ -26,8 +25,8 @@ UserDep = Annotated[CurrentUser, Depends(current_user)]
 
 
 @router.post("/trips/{trip_id}/checkin", summary="Indicar que he pujat al tren")
-async def checkin(trip_id: str, user: UserDep) -> CheckinOut:
-    return await service.checkin(trip_id, user)
+async def checkin(trip_id: str, user: UserDep, body: CheckinIn | None = None) -> CheckinOut:
+    return await service.checkin(trip_id, user, body)
 
 
 @router.get("/trips/{trip_id}/reports", summary="Reports actius d'un tren")
@@ -52,7 +51,6 @@ async def train_stops(trip_id: str, user: UserDep) -> TrainStopsOut:
 
 @router.websocket("/ws/trips/{trip_id}")
 async def trip_live_ws(websocket: WebSocket, trip_id: str) -> None:
-    """Reenvia al client tots els missatges del canal Pub/Sub trip:{trip_id}."""
     await websocket.accept()
     channel = reports_repo.trip_channel(trip_id)
     pubsub = redis.pubsub()

@@ -1,7 +1,4 @@
-"""Proves del Bloc 3 (Reports i temps real) sense necessitat de Redis ni PostgreSQL.
-
-Executa-les amb:  docker compose exec api pytest
-"""
+# Tests dels endpoints de reports (docker compose exec api pytest)
 
 from fastapi.testclient import TestClient
 
@@ -31,8 +28,8 @@ def _client(monkeypatch) -> TestClient:
 def test_checkin_publishes_when_new(monkeypatch):
     published: list[tuple[str, dict]] = []
 
-    async def fake_add_checkin(user_id, trip_id, service_date):
-        return False, 4
+    async def fake_add_checkin(user_id, trip_id, service_date, gps_verified=False):
+        return False, 4, gps_verified
 
     async def fake_publish(trip_id, event):
         published.append((trip_id, event))
@@ -47,8 +44,52 @@ def test_checkin_publishes_when_new(monkeypatch):
         app.dependency_overrides.clear()
 
     assert res.status_code == 200
-    assert res.json() == {"trip_id": "demo-R11-0805", "riders": 4, "already": False}
+    assert res.json() == {"trip_id": "demo-R11-0805", "riders": 4, "already": False, "gps_verified": False}
     assert published == [("demo-R11-0805", {"type": "riders", "trip_id": "demo-R11-0805", "riders": 4})]
+
+
+def test_checkin_with_gps_near_train_verifies(monkeypatch):
+    async def fake_near(trip_id, lat, lon):
+        return True
+
+    async def fake_add_checkin(user_id, trip_id, service_date, gps_verified=False):
+        return True, 4, gps_verified
+
+    monkeypatch.setattr(reports_repo, "is_near_train", fake_near)
+    monkeypatch.setattr(reports_repo, "add_checkin", fake_add_checkin)
+
+    try:
+        with _client(monkeypatch) as client:
+            res = client.post("/trips/demo-R11-0805/checkin", json={"lat": 41.865, "lon": 2.812})
+    finally:
+        app.dependency_overrides.clear()
+
+    assert res.status_code == 200
+    assert res.json() == {"trip_id": "demo-R11-0805", "riders": 4, "already": True, "gps_verified": True}
+
+
+def test_checkin_with_gps_far_not_verified(monkeypatch):
+    async def fake_far(trip_id, lat, lon):
+        return False
+
+    async def fake_add_checkin(user_id, trip_id, service_date, gps_verified=False):
+        return False, 4, gps_verified
+
+    async def fake_publish(trip_id, event):
+        return None
+
+    monkeypatch.setattr(reports_repo, "is_near_train", fake_far)
+    monkeypatch.setattr(reports_repo, "add_checkin", fake_add_checkin)
+    monkeypatch.setattr(reports_repo, "publish_trip_event", fake_publish)
+
+    try:
+        with _client(monkeypatch) as client:
+            res = client.post("/trips/demo-R11-0805/checkin", json={"lat": 41.0, "lon": 2.0})
+    finally:
+        app.dependency_overrides.clear()
+
+    assert res.status_code == 200
+    assert res.json()["gps_verified"] is False
 
 
 def test_create_report_ok(monkeypatch):
@@ -56,6 +97,9 @@ def test_create_report_ok(monkeypatch):
 
     async def fake_allow(user_id, max_reports):
         return True
+
+    async def fake_verified(user_id, trip_id, service_date):
+        return False
 
     async def fake_create(**kwargs):
         return {
@@ -66,7 +110,7 @@ def test_create_report_ok(monkeypatch):
             "category": kwargs["category"],
             "observed_delay_min": "8",
             "comment": kwargs["comment"] or "",
-            "gps_verified": "0",
+            "gps_verified": "1" if kwargs["gps_verified"] else "0",
             "status": "per_confirmar",
             "confirmations": "0",
             "denials": "0",
@@ -77,6 +121,7 @@ def test_create_report_ok(monkeypatch):
         published.append(event)
 
     monkeypatch.setattr(reports_repo, "check_rate_limit", fake_allow)
+    monkeypatch.setattr(reports_repo, "has_verified_checkin", fake_verified)
     monkeypatch.setattr(reports_repo, "create_report", fake_create)
     monkeypatch.setattr(reports_repo, "publish_trip_event", fake_publish)
 
@@ -94,7 +139,93 @@ def test_create_report_ok(monkeypatch):
     assert body["report_id"] == 12
     assert body["alias"] == "demo"
     assert body["status"] == "per_confirmar"
+    assert body["gps_verified"] is False
     assert published and published[0]["type"] == "report"
+
+
+def test_create_report_inherits_verified_checkin(monkeypatch):
+    async def fake_allow(user_id, max_reports):
+        return True
+
+    async def fake_verified(user_id, trip_id, service_date):
+        return True
+
+    async def fake_create(**kwargs):
+        return {
+            "report_id": "15",
+            "trip_id": kwargs["trip_id"],
+            "user_id": str(kwargs["user_id"]),
+            "alias": kwargs["alias"],
+            "category": kwargs["category"],
+            "gps_verified": "1" if kwargs["gps_verified"] else "0",
+            "status": "per_confirmar",
+            "confirmations": "0",
+            "denials": "0",
+            "created_at": "2026-11-21T09:00:00Z",
+        }
+
+    async def fake_publish(trip_id, event):
+        return None
+
+    monkeypatch.setattr(reports_repo, "check_rate_limit", fake_allow)
+    monkeypatch.setattr(reports_repo, "has_verified_checkin", fake_verified)
+    monkeypatch.setattr(reports_repo, "create_report", fake_create)
+    monkeypatch.setattr(reports_repo, "publish_trip_event", fake_publish)
+
+    try:
+        with _client(monkeypatch) as client:
+            res = client.post("/reports", json={"trip_id": "demo-R11-0805", "category": "ple"})
+    finally:
+        app.dependency_overrides.clear()
+
+    assert res.status_code == 201
+    assert res.json()["gps_verified"] is True
+
+
+def test_create_report_verifies_gps_from_coords(monkeypatch):
+    async def fake_allow(user_id, max_reports):
+        return True
+
+    async def fake_verified(user_id, trip_id, service_date):
+        return False
+
+    async def fake_near(trip_id, lat, lon):
+        return True
+
+    async def fake_create(**kwargs):
+        return {
+            "report_id": "16",
+            "trip_id": kwargs["trip_id"],
+            "user_id": str(kwargs["user_id"]),
+            "alias": kwargs["alias"],
+            "category": kwargs["category"],
+            "gps_verified": "1" if kwargs["gps_verified"] else "0",
+            "status": "per_confirmar",
+            "confirmations": "0",
+            "denials": "0",
+            "created_at": "2026-11-21T09:00:00Z",
+        }
+
+    async def fake_publish(trip_id, event):
+        return None
+
+    monkeypatch.setattr(reports_repo, "check_rate_limit", fake_allow)
+    monkeypatch.setattr(reports_repo, "has_verified_checkin", fake_verified)
+    monkeypatch.setattr(reports_repo, "is_near_train", fake_near)
+    monkeypatch.setattr(reports_repo, "create_report", fake_create)
+    monkeypatch.setattr(reports_repo, "publish_trip_event", fake_publish)
+
+    try:
+        with _client(monkeypatch) as client:
+            res = client.post(
+                "/reports",
+                json={"trip_id": "demo-R11-0805", "category": "ple", "lat": 41.865, "lon": 2.812},
+            )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert res.status_code == 201
+    assert res.json()["gps_verified"] is True
 
 
 def test_create_report_rate_limited(monkeypatch):
@@ -193,11 +324,15 @@ def test_train_stops_applies_delay(monkeypatch):
         }
 
     async def fake_riders(trip_id, user_id):
-        return 3, False
+        return 3, True
+
+    async def fake_verified(user_id, trip_id, service_date):
+        return True
 
     monkeypatch.setattr(reports_repo, "get_trip_stops", fake_stops)
     monkeypatch.setattr(reports_repo, "get_train_live", fake_live)
     monkeypatch.setattr(reports_repo, "riders_info", fake_riders)
+    monkeypatch.setattr(reports_repo, "has_verified_checkin", fake_verified)
 
     try:
         with _client(monkeypatch) as client:
@@ -208,6 +343,8 @@ def test_train_stops_applies_delay(monkeypatch):
     assert res.status_code == 200
     data = res.json()
     assert data["riders"] == 3
+    assert data["checked_in"] is True
+    assert data["gps_verified"] is True
     assert data["stops"][0]["scheduled"] == "08:05"
     assert data["stops"][0]["expected"] == "08:12"
     assert data["stops"][0]["passed"] is True
