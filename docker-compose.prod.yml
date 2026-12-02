@@ -1,0 +1,229 @@
+# OnPara · PRODUCCIÓ (la demo en un servidor públic). Per desenvolupar, docker-compose.yml.
+#
+# Desplegar-ho: vegeu deploy/README.md. En resum:
+#     deploy/crea-secrets.sh                 # una sola vegada: crea .env.prod
+#     docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
+#
+# Diferències amb docker-compose.yml, totes per seguretat o per aguantar setmanes sol:
+# - NOMÉS Caddy publica ports (80 i 443). Redis, PostgreSQL, l'API i els workers no es veuen
+#   des de fora: es parlen per la xarxa interna de Docker. (Docker se salta el tallafocs del
+#   servidor amb els ports que publica: per això no se'n publica cap més.)
+# - Redis amb contrasenya i PostgreSQL amb contrasenya llarga, de .env.prod (mai a GitHub).
+#   Si falta algun secret, no arrenca (${VAR:?...}).
+# - Sense l'usuari "demo" per defecte: cal iniciar sessió (AUTH_DEMO_FALLBACK=false).
+# - El codi va dins de les imatges (sense carpetes compartides) i l'API sense --reload.
+# - Cada contenidor es torna a engegar sol si cau o si el servidor es reinicia.
+# - Els logs es limiten a 30 MB per contenidor, perquè no omplin el disc en dues setmanes.
+# - RedisInsight i pgAdmin només s'engeguen si es demanen (--profile eines) i només escolten
+#   a 127.0.0.1: s'hi arriba amb un túnel SSH, mai directament des d'internet.
+
+name: onpara-prod
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-backend-env: &backend-env
+  REDIS_URL: redis://:${REDIS_PASSWORD:?falta REDIS_PASSWORD a .env.prod}@redis:6379/0
+  DATABASE_URL: postgresql://onpara:${POSTGRES_PASSWORD:?falta POSTGRES_PASSWORD a .env.prod}@postgres:5432/onpara
+
+x-depends-on-db: &depends-on-db
+  redis:
+    condition: service_healthy
+  postgres:
+    condition: service_healthy
+
+services:
+  redis:
+    image: redis:8
+    # Ha de començar per "redis-server": només així la imatge redis:8 hi carrega Time Series,
+    # Search i JSON. (Amb "sh -c ..." davant, Redis arrenca sense i TS.ADD no existeix.)
+    command: ["redis-server", "/usr/local/etc/redis/redis.conf", "--requirepass", "${REDIS_PASSWORD:?falta REDIS_PASSWORD a .env.prod}"]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD}   # perquè el healthcheck (redis-cli ping) s'autentiqui
+    volumes:
+      - ./deploy/redis.prod.conf:/usr/local/etc/redis/redis.conf:ro
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+    logging: *logging
+
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: onpara
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?falta POSTGRES_PASSWORD a .env.prod}
+      POSTGRES_DB: onpara
+    volumes:
+      - ./db/postgres/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U onpara -d onpara"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+    logging: *logging
+
+  api:
+    build: ./api
+    # Sense --reload (és per desenvolupar). --proxy-headers: l'adreça real del client ve de Caddy
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*"]
+    environment:
+      <<: *backend-env
+      CORS_ORIGINS: https://${DOMAIN:?falta DOMAIN a .env.prod}
+      JWT_SECRET: ${JWT_SECRET:?falta JWT_SECRET a .env.prod}
+      AUTH_DEMO_FALLBACK: "false"      # sense sessió, 401: ningú no pot fer res com a "demo" sense entrar
+      AUTH_DEMO_LOGIN: "true"          # el botó "Prova-la amb el compte de demo" (perquè la classe entri ràpid)
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      SEED_PASSWORD: ${SEED_PASSWORD:?falta SEED_PASSWORD a .env.prod}   # contrasenya dels usuaris de les dades de prova
+    volumes:
+      - ./scripts:/code/scripts:ro   # dades de prova: ... exec api python scripts/seed_demo.py
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    depends_on: *depends-on-db
+    restart: unless-stopped
+    logging: *logging
+
+  # La porta d'entrada: HTTPS i l'app compilada. L'únic contenidor amb ports oberts.
+  caddy:
+    build: ../OnPara.Frontend
+    environment:
+      DOMAIN: ${DOMAIN:?falta DOMAIN a .env.prod}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"   # HTTP/3
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data       # els certificats HTTPS (perquè no es demanin cada vegada)
+      - caddy-config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    logging: *logging
+
+  # --- Ingesta i workers (sense ports) -------------------------------------------------
+
+  ingest:   # Bloc 1 · recol·lector de Renfe
+    build: ./ingest
+    environment: *backend-env
+    depends_on: *depends-on-db
+    restart: unless-stopped
+    logging: *logging
+
+  live:     # Bloc 1 · estat en directe
+    build: ./ingest
+    command: ["python", "-u", "-m", "workers.live"]
+    environment: *backend-env
+    depends_on: *depends-on-db
+    restart: unless-stopped
+    logging: *logging
+
+  horari:   # Bloc 2 · horari de Renfe cada matí
+    build: ./ingest
+    command: ["python", "-u", "load_gtfs.py", "--cada-dia"]
+    environment: *backend-env
+    depends_on: *depends-on-db
+    restart: unless-stopped
+    logging: *logging
+
+  habituals:   # Bloc 2 · trajectes habituals
+    build: ./api
+    command: ["python", "-u", "-m", "app.jobs.habituals"]
+    environment: *backend-env
+    depends_on: *depends-on-db
+    restart: unless-stopped
+    logging: *logging
+
+  reminders:   # Bloc 2 · avisos abans de sortir
+    build: ./ingest
+    command: ["python", "-u", "-m", "workers.reminders"]
+    environment: *backend-env
+    depends_on: *depends-on-db
+    restart: unless-stopped
+    logging: *logging
+
+  notifier:    # Bloc 3 · avisos per Pub/Sub
+    build: ./ingest
+    command: ["python", "-u", "-m", "workers.notifier"]
+    environment: *backend-env
+    depends_on: *depends-on-db
+    restart: unless-stopped
+    logging: *logging
+
+  history:     # Bloc 4 · historial de retards
+    build: ./ingest
+    command: ["python", "-u", "-m", "workers.history"]
+    environment: *backend-env
+    depends_on: *depends-on-db
+    restart: unless-stopped
+    logging: *logging
+
+  reputation:  # Bloc 4 · reputació
+    build: ./ingest
+    command: ["python", "-u", "-m", "workers.reputation"]
+    environment:
+      <<: *backend-env
+      REPUTATION_VERIFY_AFTER_S: ${REPUTATION_VERIFY_AFTER_S:-600}
+      REPUTATION_VOTES_WINDOW_S: ${REPUTATION_VOTES_WINDOW_S:-1800}
+    depends_on: *depends-on-db
+    restart: unless-stopped
+    logging: *logging
+
+  # --- Eines per mirar les bases (només amb --profile eines, només des del túnel SSH) --
+
+  redisinsight:
+    image: redis/redisinsight:latest
+    profiles: ["eines"]
+    ports:
+      - "127.0.0.1:5540:5540"   # 127.0.0.1: només des del mateix servidor (túnel SSH)
+    environment:
+      RI_REDIS_HOST: redis
+      RI_REDIS_PORT: "6379"
+      RI_REDIS_ALIAS: OnPara
+      RI_REDIS_PASSWORD: ${REDIS_PASSWORD}
+    volumes:
+      - redisinsight-data:/data
+    depends_on:
+      - redis
+    restart: unless-stopped
+    logging: *logging
+
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    profiles: ["eines"]
+    ports:
+      - "127.0.0.1:5050:80"
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@onpara.dev
+      PGADMIN_DEFAULT_PASSWORD: ${POSTGRES_PASSWORD}
+      PGADMIN_CONFIG_SERVER_MODE: "False"
+      PGADMIN_CONFIG_MASTER_PASSWORD_REQUIRED: "False"
+      PGADMIN_LISTEN_ADDRESS: 0.0.0.0
+    volumes:
+      - ./db/pgadmin/servers.json:/pgadmin4/servers.json:ro
+      - pgadmin-data:/var/lib/pgadmin
+    depends_on:
+      - postgres
+    restart: unless-stopped
+    logging: *logging
+
+volumes:
+  redis-data:
+  postgres-data:
+  caddy-data:
+  caddy-config:
+  redisinsight-data:
+  pgadmin-data:

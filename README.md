@@ -8,6 +8,7 @@ Aquí hi ha les bases de dades (Redis 8 i PostgreSQL 17), la ingesta de dades de
 - Stack i estructura: [docs/estructura.md](docs/estructura.md)
 - Claus de Redis: [db/redis/KEYS.md](db/redis/KEYS.md)
 - Taules de PostgreSQL: [db/postgres/init.sql](db/postgres/init.sql)
+- Desplegar la demo en un servidor (Azure, HTTPS) i com hi portem els canvis: [deploy/README.md](deploy/README.md)
 
 ## Què s'engega
 
@@ -208,7 +209,7 @@ git push                     # 4. puja
 
 ## Què falta
 
-Les tasques de cada bloc són al document de repartiment de tasques del grup. A més, per a la demo falta Caddy amb HTTPS (RT-08).
+Les tasques de cada bloc són al document de repartiment de tasques del grup. El desplegament de la demo amb Caddy i HTTPS (RT-08) ja és a [deploy/README.md](deploy/README.md): si afegiu un servei, una variable o una taula, mireu-ne l'apartat "Com treballem amb el servidor engegat".
 
 ## Problemes habituals
 

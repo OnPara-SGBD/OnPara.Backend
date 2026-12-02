@@ -33,7 +33,9 @@ from argon2 import PasswordHasher
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://onpara:onpara@localhost:5432/onpara")
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 
-PASSWORD = "onpara123"
+# En desenvolupament, onpara123. Al servidor de la demo (docker-compose.prod.yml), la de
+# SEED_PASSWORD de .env.prod: si no, qualsevol podria entrar com a "admin" amb la que és a GitHub.
+PASSWORD = os.getenv("SEED_PASSWORD") or "onpara123"
 USERS = [("demo", "viatger"), ("jordi", "viatger"), ("marta", "viatger"), ("pau", "viatger"), ("admin", "admin")]
 
 # Historial de reputació (bloc 4): reports antics ja comprovats, cadascun amb el seu
@@ -564,7 +566,8 @@ def seed(pg: psycopg.Connection, r: redis.Redis) -> None:
 
     print("Dades de prova creades:")
     print(f"  {len(STATIONS)} estacions, {len(TO_BCN) + len(TO_GIRONA)} trens de la R11 (demo-R11-0805 porta +7 min)")
-    print(f"  {len(USERS)} usuaris (contrasenya: {PASSWORD}): {', '.join(u for u, _ in USERS)}")
+    shown = "la de SEED_PASSWORD" if os.getenv("SEED_PASSWORD") else PASSWORD  # el secret no surt per pantalla
+    print(f"  {len(USERS)} usuaris (contrasenya: {shown}): {', '.join(u for u, _ in USERS)}")
     print("  10 trajectes a la cartera de 'demo', 3 check-ins i 2 reports al tren demo-R11-0805")
     print("  Bloc 2: 3 trens que surten ara (+6 min amb 2 avisos, puntual i cancel·lat),")
     print("          2 trajectes propers (un escanejat), 1 anterior sense retard conegut i 3 consultats")

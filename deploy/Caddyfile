@@ -1,0 +1,58 @@
+# OnPara · la porta d'entrada de producció (RT-08)
+#
+# Caddy és l'únic contenidor que es veu des d'internet (ports 80 i 443). Fa tres coses:
+# 1. HTTPS automàtic amb Let's Encrypt per al domini de DOMAIN (el GPS i la PWA el necessiten).
+# 2. /api/* i /ws/* cap a l'API, igual que el proxy de Vite en desenvolupament.
+# 3. La resta, l'app compilada (els fitxers de /srv, de la imatge del frontend).
+
+{$DOMAIN} {
+	encode zstd gzip
+
+	header {
+		# Només HTTPS durant un any, també als subdominis
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		# El navegador no endevina tipus de fitxer ni deixa posar la web dins d'una altra
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		# GPS i càmera (escàner del bitllet) només per a la mateixa web; micròfon, mai
+		Permissions-Policy "geolocation=(self), camera=(self), microphone=()"
+		# D'on pot carregar coses la web: ella mateixa, les tessel·les del mapa,
+		# les fonts de Google i el botó "Entrar amb Google". Res més.
+		Content-Security-Policy "default-src 'self'; script-src 'self' https://accounts.google.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https://tile.openstreetmap.org https://*.tile.openstreetmap.org; connect-src 'self' https://accounts.google.com; frame-src https://accounts.google.com; worker-src 'self'; manifest-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+		# No diem quin servidor som
+		-Server
+	}
+
+	# La documentació interactiva de l'API és per desenvolupar: en públic, no.
+	# Ha de ser un "handle" abans del de /api/*: els handle es proven en l'ordre escrit i
+	# només s'aplica el primer que coincideix (un "respond" sol aniria després del proxy).
+	@docs path /api/docs /api/docs/* /api/redoc /api/openapi.json
+	handle @docs {
+		respond 404
+	}
+
+	# /api/health -> http://api:8000/health (es treu /api, com fa Vite)
+	handle_path /api/* {
+		reverse_proxy api:8000
+	}
+
+	# WebSockets del temps real: /ws/trips/..., /ws/map, /ws/avisos, /ws/redis
+	handle /ws/* {
+		reverse_proxy api:8000
+	}
+
+	# L'app. Qualsevol adreça que no sigui un fitxer és una pantalla de React: index.html
+	handle {
+		root * /srv
+		@assets path /assets/*
+		header @assets Cache-Control "public, max-age=31536000, immutable"
+		try_files {path} /index.html
+		file_server
+	}
+
+	log {
+		output stdout
+		format console
+	}
+}

@@ -1,5 +1,8 @@
 # Configuració local (pot tenir contrasenyes)
 .env
+# Secrets de producció i còpies de seguretat del servidor de la demo (deploy/)
+.env.prod
+backups/
 
 # Python
 __pycache__/
