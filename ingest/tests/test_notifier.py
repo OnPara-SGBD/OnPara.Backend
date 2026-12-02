@@ -86,3 +86,19 @@ def test_ignores_vehicle_position_and_empty_trip():
     assert handle_event(r, {"type": "vehicle_position", "trip_id": "demo-R11-0805", "status": "en_curs"}, last_seen) is False
     assert handle_event(r, {"type": "alert", "trip_id": "", "text": "Obres R11"}, last_seen) is False
     assert r.published == []
+
+
+def test_publishes_trip_alert():
+    r = FakeRedis()
+    last_seen = {}
+
+    sent = handle_event(
+        r,
+        {"type": "alert", "trip_id": "demo-R11-0805", "text": "Avaria d'instal·lacions a Sils"},
+        last_seen,
+    )
+
+    assert sent is True
+    assert r.published == [
+        ("trip:demo-R11-0805", {"type": "alert", "trip_id": "demo-R11-0805", "text": "Avaria d'instal·lacions a Sils"}),
+    ]

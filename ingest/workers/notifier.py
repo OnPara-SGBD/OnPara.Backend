@@ -25,6 +25,15 @@ def handle_event(
     if not trip_id:
         return False
 
+    if event_type == "alert":
+        text = fields.get("text", "").strip()
+        if not text:
+            return False
+        payload = json.dumps({"type": "alert", "trip_id": trip_id, "text": text}, ensure_ascii=False)
+        r.publish(f"trip:{trip_id}", payload)
+        log.info("Alerta publicada a trip:%s", trip_id)
+        return True
+
     # Nomes avisem quan canvia el retard o l'estat (p. ex. cancel·lacions)
     if event_type != "trip_update" and fields.get("status") != "cancellat":
         return False

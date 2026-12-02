@@ -271,6 +271,21 @@ def test_vote_own_report_rejected(monkeypatch):
     assert res.status_code == 400
 
 
+def test_vote_eliminated_report_returns_404(monkeypatch):
+    async def fake_meta(report_id):
+        return ("demo-R11-0805", 99, "eliminat")
+
+    monkeypatch.setattr(reports_repo, "get_report_meta", fake_meta)
+
+    try:
+        with _client(monkeypatch) as client:
+            res = client.post("/reports/12/vote", json={"vote": 1})
+    finally:
+        app.dependency_overrides.clear()
+
+    assert res.status_code == 404
+
+
 def test_vote_other_report_ok(monkeypatch):
     published: list[dict] = []
 

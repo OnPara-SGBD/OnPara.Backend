@@ -118,7 +118,9 @@ async def vote_report(report_id: int, vote: int, user: CurrentUser) -> VoteOut:
     if meta is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Report no trobat.")
 
-    trip_id, owner_id, _ = meta
+    trip_id, owner_id, current_status = meta
+    if current_status == "eliminat":
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Report no trobat.")
     if owner_id == user.id:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "No pots votar el teu propi report.")
 

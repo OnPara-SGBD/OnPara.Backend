@@ -75,7 +75,7 @@ async def has_verified_checkin(user_id: int, trip_id: str, service_date: date) -
 
 async def riders_info(trip_id: str, user_id: int) -> tuple[int, bool]:
     key = f"trip:{trip_id}:riders"
-    pipe = redis.pipeline()
+    pipe = redis.pipeline(transaction=False)
     pipe.scard(key)
     pipe.sismember(key, str(user_id))
     riders, is_member = await pipe.execute()
@@ -182,7 +182,7 @@ async def list_trip_reports(trip_id: str, user_id: int) -> tuple[list[dict[str, 
     if not report_ids:
         return [], {}
 
-    pipe = redis.pipeline()
+    pipe = redis.pipeline(transaction=False)
     for rid in report_ids:
         pipe.hgetall(f"incident:{rid}")
     raw_items: list[dict[str, str]] = await pipe.execute()
