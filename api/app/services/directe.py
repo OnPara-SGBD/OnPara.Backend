@@ -40,11 +40,16 @@ def age_s(updated_at: str | None, now: datetime | None = None) -> int | None:
     return max(0, int(((now or datetime.now(timezone.utc)) - when).total_seconds()))
 
 
-def train_out(state: dict[str, str], trip_id: str | None = None) -> TrainOut:
+def train_out(state: dict[str, str], trip_id: str | None = None,
+              info: tuple[str | None, str | None] | None = None) -> TrainOut:
+    """info = (destinació, color de la línia), de l'horari."""
     status = state.get("status")
+    headsign, color = info or (None, None)
     return TrainOut(
         trip_id=trip_id or state["trip_id"],
         route=state.get("route") or None,
+        headsign=headsign,
+        route_color=f"#{color}" if color else None,
         status=status if status in ("programat", "en_curs", "cancellat", "finalitzat") else None,
         delay_s=_int(state.get("delay_s")),
         next_stop_id=state.get("next_stop_id") or None,
@@ -58,14 +63,19 @@ def train_out(state: dict[str, str], trip_id: str | None = None) -> TrainOut:
 
 async def get_train(trip_id: str) -> TrainOut | None:
     state = await directe_repo.get_train(trip_id)
-    return train_out(state, trip_id) if state else None
+    if not state:
+        return None
+    info = await directe_repo.get_trip_info([trip_id])
+    return train_out(state, trip_id, info.get(trip_id))
 
 
 async def get_map_trains(route: str | None = None) -> list[TrainOut]:
-    trains = [train_out(state) for state in await directe_repo.get_map_trains()]
-    trains = [t for t in trains if t.lat is not None and t.lon is not None]
+    states = [s for s in await directe_repo.get_map_trains() if s.get("lat") and s.get("lon")]
     if route:
-        trains = [t for t in trains if (t.route or "").upper() == route.upper()]
+        states = [s for s in states if (s.get("route") or "").upper() == route.upper()]
+    # La destinació i el color no són a Redis (no canvien mai): surten de l'horari, d'un sol cop
+    info = await directe_repo.get_trip_info([s["trip_id"] for s in states])
+    trains = [train_out(s, info=info.get(s["trip_id"])) for s in states]
     return sorted(trains, key=lambda t: (t.route or "", t.trip_id))
 
 

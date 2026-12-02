@@ -48,6 +48,27 @@ async def get_map_trains() -> list[dict[str, str]]:
     return [{"trip_id": trip_id, **state} for trip_id, state in zip(trip_ids, states, strict=True) if state]
 
 
+async def get_trip_info(trip_ids: list[str]) -> dict[str, tuple[str | None, str | None]]:
+    """{trip_id: (destinació, color de la línia)} de l'horari (PostgreSQL).
+
+    Una sola consulta per a tots els trens, per la clau primària de trips. No va a Redis
+    perquè no canvia mai durant el dia: és de l'horari, no del directe.
+    """
+    if not trip_ids:
+        return {}
+    async with pool.connection(timeout=3) as conn:
+        cur = await conn.execute(
+            """
+            SELECT t.trip_id, t.headsign, r.color
+              FROM trips t
+              JOIN routes r ON r.route_id = t.route_id
+             WHERE t.trip_id = ANY(%s)
+            """,
+            (trip_ids,),
+        )
+        return {trip_id: (headsign, color) for trip_id, headsign, color in await cur.fetchall()}
+
+
 # --- Recorreguts de les línies: PostgreSQL amb memòria cau a Redis (cache-aside) ----
 
 async def horari_version() -> str:

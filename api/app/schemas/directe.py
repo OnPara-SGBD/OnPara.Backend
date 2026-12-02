@@ -15,6 +15,8 @@ class TrainOut(BaseModel):
 
     trip_id: str
     route: str | None = None
+    headsign: str | None = Field(default=None, description="Destinació del tren (trips.headsign de l'horari)")
+    route_color: str | None = Field(default=None, description="Color oficial de la línia, amb #")
     status: TrainStatus | None = None
     delay_s: int | None = Field(default=None, description="Retard oficial en segons; negatiu si va avançat (RF-11)")
     next_stop_id: str | None = None

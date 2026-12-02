@@ -16,16 +16,22 @@ TRAIN = {
 }
 
 
+async def fake_info(trip_ids):
+    return {"5135X25671R1": ("Maçanet-Massanes", "7DBCEC")}
+
+
 def test_get_train(client, monkeypatch):
     async def fake_get(trip_id):
         return TRAIN if trip_id == "5135X25671R1" else {}
 
     monkeypatch.setattr(directe_repo, "get_train", fake_get)
+    monkeypatch.setattr(directe_repo, "get_trip_info", fake_info)
     res = client.get("/trains/5135X25671R1")
     assert res.status_code == 200
     body = res.json()
     assert (body["delay_s"], body["lat"], body["next_stop_name"]) == (780, 41.62999, "Malgrat de Mar")
     assert body["age_s"] >= 0
+    assert (body["headsign"], body["route_color"]) == ("Maçanet-Massanes", "#7DBCEC")
     assert client.get("/trains/no-existeix").status_code == 404
 
 
@@ -40,6 +46,7 @@ def test_map_trains_filters_by_line(client, monkeypatch):
         return [TRAIN, {**TRAIN, "trip_id": "5135X1R4", "route": "R4"}, {**TRAIN, "trip_id": "5135X2R4", "route": "R4", "lat": ""}]
 
     monkeypatch.setattr(directe_repo, "get_map_trains", fake_all)
+    monkeypatch.setattr(directe_repo, "get_trip_info", fake_info)
     assert [t["trip_id"] for t in client.get("/map/trains").json()] == ["5135X25671R1", "5135X1R4"]  # sense posició, fora
     assert [t["trip_id"] for t in client.get("/map/trains?route=r4").json()] == ["5135X1R4"]
 
