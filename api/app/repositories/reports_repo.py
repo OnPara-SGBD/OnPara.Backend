@@ -1,6 +1,7 @@
 # Consultes a Redis i PostgreSQL per check-ins, reports, vots i parades
 
 import json
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 
 from app.repositories.pg_repo import pool
@@ -312,6 +313,60 @@ async def get_trip_stops(trip_id: str) -> tuple[tuple[str, str | None] | None, l
 
 async def get_train_live(trip_id: str) -> dict[str, str]:
     return await redis.hgetall(f"train:{trip_id}")
+
+
+# --- Es pot pujar a aquest tren ara? (check-in i reports) ---------------------------
+
+@dataclass(frozen=True)
+class TripSchedule:
+    first_departure_s: int   # sortida de la primera parada, en segons des de mitjanit (pot passar de 24 h)
+    last_arrival_s: int      # arribada a l'última parada
+    runs_today: bool         # el calendari de Renfe diu que circula avui
+    runs_yesterday: bool     # ...o ahir (els trens de després de mitjanit són del servei d'ahir)
+
+
+# Si un servei circula un dia: el calendari setmanal d'aquell dia, més els dies afegits
+# (calendar_dates tipus 1) i menys els suprimits (tipus 2). La mateixa regla que el bloc 2.
+_RUNS_ON = """
+    ((EXISTS (SELECT 1 FROM calendar_dates cd
+               WHERE cd.service_id = t.service_id AND cd.date = %(DAY)s AND cd.exception_type = 1)
+      OR EXISTS (SELECT 1 FROM calendar c
+                  WHERE c.service_id = t.service_id AND %(DAY)s BETWEEN c.start_date AND c.end_date
+                    AND CASE extract(isodow FROM %(DAY)s::date)
+                          WHEN 1 THEN c.monday WHEN 2 THEN c.tuesday WHEN 3 THEN c.wednesday
+                          WHEN 4 THEN c.thursday WHEN 5 THEN c.friday WHEN 6 THEN c.saturday
+                          ELSE c.sunday END))
+     AND NOT EXISTS (SELECT 1 FROM calendar_dates cd
+                      WHERE cd.service_id = t.service_id AND cd.date = %(DAY)s AND cd.exception_type = 2))
+"""
+
+
+async def get_trip_schedule(trip_id: str, today: date) -> TripSchedule | None:
+    """Quan surt i arriba el tren i si circula avui o ahir. None si no és a l'horari."""
+    async with pool.connection(timeout=3) as conn:
+        cur = await conn.execute(
+            f"""
+            SELECT EXTRACT(EPOCH FROM min(st.departure_time))::int,
+                   EXTRACT(EPOCH FROM max(st.arrival_time))::int,
+                   {_RUNS_ON.replace("DAY", "today")},
+                   {_RUNS_ON.replace("DAY", "yesterday")}
+              FROM trips t
+              JOIN stop_times st ON st.trip_id = t.trip_id
+             WHERE t.trip_id = %(trip)s
+             GROUP BY t.service_id
+            """,
+            {"trip": trip_id, "today": today, "yesterday": today - timedelta(days=1)},
+        )
+        row = await cur.fetchone()
+    return TripSchedule(int(row[0]), int(row[1]), bool(row[2]), bool(row[3])) if row else None
+
+
+async def get_boarding_info(
+    trip_id: str, today: date, live: dict[str, str] | None = None
+) -> tuple[TripSchedule | None, dict[str, str]]:
+    """L'horari del tren (PostgreSQL) i el seu estat en directe (Redis, si no el tenim ja)."""
+    schedule = await get_trip_schedule(trip_id, today)
+    return schedule, live if live is not None else await get_train_live(trip_id)
 
 
 def trip_channel(trip_id: str) -> str:

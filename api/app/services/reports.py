@@ -1,6 +1,7 @@
 # Logica de check-ins, reports, vots i parades
 
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, status
@@ -8,6 +9,7 @@ from fastapi import HTTPException, status
 from app.auth import CurrentUser
 from app.repositories import reports_repo
 from app.schemas.reports import (
+    BoardingOut,
     CheckinIn,
     CheckinOut,
     ReportIn,
@@ -21,9 +23,86 @@ from app.schemas.reports import (
 RATE_LIMIT_MAX = 5
 LOCAL_TZ = ZoneInfo("Europe/Madrid")
 
+# Quan es pot dir "He pujat" o reportar un tren (vegeu decide_boarding)
+BOARD_BEFORE_S = 15 * 60   # des de 15 min abans de sortir (la gent puja amb el tren a l'andana)
+BOARD_AFTER_S = 30 * 60    # fins a 30 min després de l'arribada prevista, comptant-hi el retard
+LIVE_FRESH_S = 15 * 60     # una dada en directe de Renfe de fa menys de 15 min encara val
+
 
 def _today():
     return datetime.now(LOCAL_TZ).date()
+
+
+@dataclass(frozen=True)
+class Boarding:
+    allowed: bool
+    reason: str | None = None     # per què no, en una frase per a l'usuari
+    opens_at: str | None = None   # "07:50": a partir de quan, si encara és d'hora
+
+
+def _fresh(updated_at: str | None, now: datetime) -> bool:
+    try:
+        when = datetime.fromisoformat((updated_at or "").replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return (now - when).total_seconds() <= LIVE_FRESH_S
+
+
+def decide_boarding(now: datetime, schedule: reports_repo.TripSchedule | None, live: dict[str, str]) -> Boarding:
+    """Si ara es pot dir que s'ha pujat a aquest tren (i reportar-hi). Funció pura: es prova sense bases.
+
+    1. Si el tren no existeix (ni a l'horari ni en directe), no.
+    2. Si Renfe diu que està cancel·lat o que ja ha acabat, no.
+    3. Si Renfe diu ara mateix que circula, sí.
+    4. Si no, l'horari: avui (o ahir, per als trens de després de mitjanit), des de 15 min abans
+       de sortir fins a 30 min després d'arribar, comptant-hi el retard que se sàpiga.
+    """
+    status = live.get("status") if live else None
+    if schedule is None and not live:
+        return Boarding(False, "Aquest tren no existeix a l'horari de Renfe.")
+    if status == "cancellat":
+        return Boarding(False, "Aquest tren està cancel·lat: avui no circula.")
+    if status == "finalitzat":
+        return Boarding(False, "Aquest tren ja ha arribat al final del recorregut.")
+    if status == "en_curs" and _fresh(live.get("updated_at"), now):
+        return Boarding(True)
+    if schedule is None:
+        return Boarding(False, "Ara mateix no tenim dades d'aquest tren.")
+
+    try:
+        delay = max(int(float(live.get("delay_s") or 0)), 0)
+    except ValueError:
+        delay = 0
+    today = now.astimezone(LOCAL_TZ).date()
+    windows = []
+    for day, runs in ((today, schedule.runs_today), (today - timedelta(days=1), schedule.runs_yesterday)):
+        if runs:
+            midnight = datetime.combine(day, time(0), LOCAL_TZ)
+            windows.append((
+                midnight + timedelta(seconds=schedule.first_departure_s - BOARD_BEFORE_S),
+                midnight + timedelta(seconds=schedule.last_arrival_s + delay + BOARD_AFTER_S),
+            ))
+    if any(start <= now <= end for start, end in windows):
+        return Boarding(True)
+    upcoming = sorted(start for start, _ in windows if start > now)
+    if upcoming:
+        opens = upcoming[0].astimezone(LOCAL_TZ).strftime("%H:%M")
+        return Boarding(False, f"Aquest tren encara no ha sortit. Hi podràs pujar a partir de les {opens}.", opens)
+    if windows:
+        return Boarding(False, "Aquest tren ja ha fet el recorregut d'avui.")
+    return Boarding(False, "Aquest tren no circula avui.")
+
+
+async def check_boarding(trip_id: str, live: dict[str, str] | None = None) -> Boarding:
+    schedule, live = await reports_repo.get_boarding_info(trip_id, _today(), live)
+    return decide_boarding(datetime.now(LOCAL_TZ), schedule, live)
+
+
+async def _require_boarding(trip_id: str) -> None:
+    """409 si ara no es pot pujar a aquest tren (en lloc d'acceptar check-ins i reports de qualsevol)."""
+    boarding = await check_boarding(trip_id)
+    if not boarding.allowed:
+        raise HTTPException(status.HTTP_409_CONFLICT, boarding.reason)
 
 
 def _format_hhmm(total_seconds: int) -> str:
@@ -54,6 +133,7 @@ def _incident_to_out(item: dict[str, str], my_vote: int | None = None) -> Report
 
 
 async def checkin(trip_id: str, user: CurrentUser, data: CheckinIn | None = None) -> CheckinOut:
+    await _require_boarding(trip_id)
     near = False
     if data is not None:
         near = await reports_repo.is_near_train(trip_id, data.lat, data.lon)
@@ -78,6 +158,8 @@ async def checkin(trip_id: str, user: CurrentUser, data: CheckinIn | None = None
 
 
 async def create_report(data: ReportIn, user: CurrentUser) -> ReportOut:
+    # Abans de l'antispam: un report a un tren que no circula no ha de gastar cap dels 5 permesos
+    await _require_boarding(data.trip_id)
     allowed = await reports_repo.check_rate_limit(user.id, RATE_LIMIT_MAX)
     if not allowed:
         raise HTTPException(
@@ -193,6 +275,9 @@ async def get_train_stops(trip_id: str, user: CurrentUser) -> TrainStopsOut:
             )
         )
 
+    # Perquè la pantalla sàpiga si ha d'ensenyar "He pujat" i "Reportar" o explicar per què no
+    boarding = await check_boarding(trip_id, live_raw)
+
     return TrainStopsOut(
         trip_id=trip_id,
         route=route,
@@ -201,5 +286,6 @@ async def get_train_stops(trip_id: str, user: CurrentUser) -> TrainStopsOut:
         riders=riders,
         checked_in=checked_in,
         gps_verified=gps_verified,
+        boarding=BoardingOut(allowed=boarding.allowed, reason=boarding.reason, opens_at=boarding.opens_at),
         stops=stops,
     )

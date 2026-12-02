@@ -78,6 +78,14 @@ class StopOut(BaseModel):
     is_next: bool
 
 
+class BoardingOut(BaseModel):
+    """Si ara es pot dir "He pujat" i reportar en aquest tren, i si no, per què."""
+
+    allowed: bool
+    reason: str | None = Field(default=None, description="Per què no, en una frase per a l'usuari")
+    opens_at: str | None = Field(default=None, description="HH:MM a partir de quan es podrà, si encara és d'hora")
+
+
 class TrainStopsOut(BaseModel):
     trip_id: str
     route: str
@@ -86,4 +94,5 @@ class TrainStopsOut(BaseModel):
     riders: int
     checked_in: bool
     gps_verified: bool
+    boarding: BoardingOut
     stops: list[StopOut]

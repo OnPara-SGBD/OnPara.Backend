@@ -17,10 +17,16 @@ async def _fake_user() -> CurrentUser:
     return DEMO_USER
 
 
+async def _running_train(trip_id, today, live=None):
+    """Per defecte, el tren circula ara (les proves de quan no es pot són a test_boarding.py)."""
+    return reports_repo.TripSchedule(0, 48 * 3600, True, True), {"status": "en_curs"}
+
+
 def _client(monkeypatch) -> TestClient:
     monkeypatch.setattr(pg_repo, "open_pool", _noop)
     monkeypatch.setattr(pg_repo, "close_pool", _noop)
     monkeypatch.setattr(redis_repo, "close", _noop)
+    monkeypatch.setattr(reports_repo, "get_boarding_info", _running_train)
     app.dependency_overrides[current_user] = _fake_user
     return TestClient(app)
 
