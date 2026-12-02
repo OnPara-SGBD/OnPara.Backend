@@ -15,34 +15,55 @@ Des de fora només es veu la web (ports 80 i 443); la resta queda tancada.
 
 ## 1. Crear el servidor a Azure (portal.azure.com)
 
-**Virtual machines → Create → Azure virtual machine**
+**Servidor actual de la demo** (desplegat el 3 de desembre de 2026): https://onpara-demo.belgiumcentral.cloudapp.azure.com
+— Belgium Central, `Standard_D2as_v4` (2 vCPU, 8 GiB), Ubuntu 24.04, uns 0,10 $/hora (~35 $ cada dues setmanes).
+
+### Què deixa crear la subscripció "Azure for Students"
+
+Comprovat el desembre de 2026 amb el compte de la UdG. Si ho torneu a fer, comproveu-ho perquè pot canviar:
+
+- **Només 5 regions**: Belgium Central, Denmark East, Germany West Central, Italy North i Poland Central.
+  Spain Central, France Central o West Europe donen l'error `RequestDisallowedByAzure`.
+- **Només Belgium Central té màquines de 2 vCPU** que es puguin crear: `D2as_v4`, `D2s_v4`, `D2_v4`,
+  `D2ds_v4`, `D2d_v4`... A les altres quatre, totes surten com a "Tamaño no disponible".
+  La `B2s` (la barata) no està disponible en cap.
+- Les regions permeses es veuen a la **Cloud Shell** (icona `>_` de dalt del portal, Bash) amb:
+  `az policy assignment list --disable-scope-strict-match --query "[].parameters.listOfAllowedLocations.value[]" -o tsv`
+
+### El formulari
+
+**Máquinas virtuales → + Crear → Máquina virtual de Azure** (no el de *Operator Nexus* ni res del Marketplace).
 
 | Camp | Valor | Per què |
 |---|---|---|
-| Subscription | Azure for Students | |
-| Resource group | Nou: `onpara` | Per esborrar-ho tot d'un cop després |
-| Virtual machine name | `onpara-demo` | |
-| Region | `(Europe) Spain Central` o `West Europe` | A prop: menys latència des de Girona. Si no deixa la mida, prova'n una altra |
-| Image | **Ubuntu Server 24.04 LTS - x64 Gen2** | Els scripts són per a aquesta versió |
-| Size | **Standard_B2s** (2 vCPU, 4 GiB) | Tot el sistema en fa servir uns 2-3 GB |
-| Authentication type | **SSH public key** | Sense contrasenya: no es pot endevinar |
-| Username | `onpara` | |
-| SSH public key source | Generate new key pair, nom `onpara-demo_key` | Descarrega el `.pem` i guarda'l bé |
-| Public inbound ports | Allow selected: **SSH (22), HTTP (80), HTTPS (443)** | Res més |
+| Suscripción | Azure for Students | |
+| Grupo de recursos | Nou: `onpara` | Per esborrar-ho tot d'un cop després |
+| Nombre de máquina virtual | `onpara-demo` | |
+| Región | **(Europe) Belgium Central** | L'única permesa amb mides de 2 vCPU (vegeu a dalt) |
+| Opciones de disponibilidad | No se requiere redundancia de la infraestructura | |
+| Tipo de seguridad | **Estándar** | Amb "inicio seguro" algunes mides no hi són compatibles |
+| Imagen | **Ubuntu Server 24.04 LTS - x64 Gen2** | Els scripts són per a aquesta versió |
+| Tamaño | **Standard_D2as_v4** (2 vCPU, 8 GiB). Si no surt: `Standard_D2s_v4` | La més barata disponible. Tot el sistema en fa servir menys d'1 GB |
+| Tipo de autenticación | **Clave pública SSH** | Sense contrasenya: no es pot endevinar |
+| Nombre de usuario | `onpara` | |
+| Origen de clave pública SSH | Generar nuevo par de claves, nom `onpara-demo_key` | Descarrega el `.pem` i guarda'l bé |
+| Puertos de entrada públicos | Permitir los puertos seleccionados: **SSH (22), HTTP (80), HTTPS (443)** | Res més |
 
-Pestanya **Disks**: OS disk 30 GiB, *Standard SSD*.
-Pestanya **Management**: **Auto-shutdown: desactivat** (el recol·lector ha d'anar dia i nit).
+Pestanya **Discos**: *SSD estándar*. Pestanya **Administración**: **apagado automático desactivat** (el recol·lector ha d'anar dia i nit).
 
-**Review + create → Create** i descarrega la clau quan te la demani.
+**Revisar y crear → Crear** i **Descargar clave privada y crear recurso**.
 
 ## 2. El domini i l'adreça fixa
 
-A la màquina: **Overview → Public IP address** (clica-la) **→ Configuration**:
-- **Assignment: Static**: l'adreça no canvia encara que la màquina es reiniciï.
-- **DNS name label**: `onpara-demo` (o el que estigui lliure). El domini serà
-  `onpara-demo.<regió>.cloudapp.azure.com`, gratuït. **Save**.
+A la màquina: **Información general → Dirección IP pública** (clica-la) **→ Configuración**:
+- **Asignación: Estática**: l'adreça no canvia encara que la màquina es reiniciï.
+- **Etiqueta de nombre DNS**: `onpara-demo` (o el que estigui lliure). El domini serà
+  `onpara-demo.belgiumcentral.cloudapp.azure.com`, gratuït. **Guardar**.
 
-Recomanat: **Cost Management → Budgets → Add**, 50 $, amb avís al correu. Així sabreu si el crèdit s'acaba.
+Recomanat: **Cost Management → Presupuestos → Agregar**, 50 $, amb avís al correu. Així sabreu si el crèdit s'acaba.
+
+Un domini propi (`onpara.cat`, un subdomini gratuït de DuckDNS...) també funciona: un registre DNS **A** cap a
+la IP fixa i canviar `DOMAIN=` a `.env.prod`. Caddy en demana el certificat sol.
 
 ## 3. Entrar al servidor
 
@@ -53,26 +74,35 @@ icacls .\onpara-demo_key.pem /inheritance:r /grant:r "$($env:USERNAME):(R)"
 ```
 
 ```powershell
-ssh -i .\onpara-demo_key.pem onpara@onpara-demo.spaincentral.cloudapp.azure.com
+ssh -i .\onpara-demo_key.pem onpara@onpara-demo.belgiumcentral.cloudapp.azure.com
 ```
+
+La primera vegada pregunta *"Are you sure you want to continue connecting?"*: `yes`. Si diu
+`UNPROTECTED PRIVATE KEY FILE`, torna a fer l'ordre `icacls`.
 
 ## 4. Preparar-lo i engegar OnPara (al servidor)
 
+Els repositoris són **privats**: el servidor necessita un **token de GitHub de només lectura**.
+A https://github.com/settings/personal-access-tokens/new: *Resource owner* **OnPara-SGBD**, *Expiration* 30 dies,
+*Only select repositories* (els dos), *Contents*: **Read-only**, res més. Si l'organització ho demana,
+un propietari l'aprova a *OnPara-SGBD → Settings → Personal access tokens → Pending requests*.
+
 ```bash
+git config --global credential.helper store   # que recordi el token per als git pull
 mkdir -p ~/OnPara && cd ~/OnPara
-git clone https://github.com/OnPara-SGBD/OnPara.Backend.git
+git clone https://github.com/OnPara-SGBD/OnPara.Backend.git   # Username: el teu; Password: EL TOKEN
 git clone https://github.com/OnPara-SGBD/OnPara.Frontend.git
 cd OnPara.Backend
 sudo deploy/prepara-servidor.sh
 ```
 
-Si els repositoris són privats, `git clone` demanarà usuari i un *token* de GitHub (Settings → Developer settings → Personal access tokens), no la contrasenya.
+Quan el token caduqui (30 dies), `git pull` fallarà: fes-ne un de nou i torna'l a posar amb `git pull`.
 
 Quan acabi, **surt (`exit`) i torna a entrar per SSH**, i continua:
 
 ```bash
 cd ~/OnPara/OnPara.Backend
-deploy/crea-secrets.sh onpara-demo.spaincentral.cloudapp.azure.com   # el teu domini
+deploy/crea-secrets.sh onpara-demo.belgiumcentral.cloudapp.azure.com   # el teu domini
 docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
 ```
 
@@ -152,7 +182,7 @@ docker compose -f docker-compose.prod.yml --env-file .env.prod --profile eines u
 Al portàtil de la presentació (deixa aquesta finestra oberta):
 
 ```powershell
-ssh -i .\onpara-demo_key.pem -L 5540:localhost:5540 onpara@onpara-demo.spaincentral.cloudapp.azure.com
+ssh -i .\onpara-demo_key.pem -L 5540:localhost:5540 onpara@onpara-demo.belgiumcentral.cloudapp.azure.com
 ```
 
 I obre http://localhost:5540 al navegador del portàtil. pgAdmin funciona igual amb `pgadmin` i el port 5050.
