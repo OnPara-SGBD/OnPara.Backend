@@ -70,7 +70,7 @@ services:
       postgres:
         condition: service_healthy
 
-  # Ingesta: recol·lector del feed de Renfe i workers. Ha de funcionar sempre (RNF-07).
+  # Bloc 1 · Recol·lector: Renfe (GTFS-RT) -> stream:feed cada 30 s. Ha de funcionar sempre (RNF-07).
   # Després de canviar-ne el codi: docker compose restart ingest
   ingest:
     build: ./ingest
@@ -84,6 +84,20 @@ services:
       redis:
         condition: service_healthy
       postgres:
+        condition: service_healthy
+
+  # Bloc 1 · Worker en directe: stream:feed -> train:{trip_id} (Hash), trains:geo (GEO) i el canal trains:all
+  # Després de canviar-ne el codi: docker compose restart live
+  live:
+    build: ./ingest
+    command: ["python", "-u", "-m", "workers.live"]
+    environment:
+      REDIS_URL: redis://redis:6379/0
+    volumes:
+      - ./ingest:/code
+    restart: unless-stopped
+    depends_on:
+      redis:
         condition: service_healthy
 
   # Horari oficial de Renfe (bloc 2, RD-09): el carrega a PostgreSQL i a Redis Search en

@@ -21,6 +21,9 @@ Totes les claus que fa servir OnPara, qui les escriu i quins camps tenen. Això 
 | `rep:ranking` | Sorted Set | Bloc 4 | Blocs 3 i 4 | No |
 | `rep:pending` | Sorted Set | Bloc 4 (`workers/reputation.py`) | Bloc 4 | No, se'n treu cada report quan es decideix (o quan un admin l'elimina) |
 | `ingest:heartbeat` | String | Bloc 1 (`collector.py`) | Qualsevol, per veure que la ingesta va | 90 s |
+| `trains:seen` | Set | Bloc 1 (`collector.py`) | Bloc 1 (`collector.py`) | No, es substitueix a cada lectura |
+| `alerts:seen` | Set | Bloc 1 (`collector.py`) | Bloc 1 (`collector.py`) | 1 dia |
+| `cache:map:lines:{versió}` | String (JSON) | Bloc 1 (`GET /map/lines`, la primera vegada) | Bloc 1 | 24 h |
 | Time Series de retards | Time Series | Bloc 4 (`workers/history.py`) | Bloc 4 | Ho decideix el bloc 4 |
 | `station:{stop_id}` | Hash | Bloc 2 (`load_gtfs.py`, `seed_demo.py`) | Bloc 2 (índex `idx:stations`) | No (és una còpia de `stations`) |
 | `idx:stations` | Índex de Redis Search | Bloc 2 (`load_gtfs.py` o l'API, si no existeix) | Bloc 2 (`GET /stations`) | No |
@@ -64,14 +67,31 @@ Membre `trip_id`, amb la posició del tren. Serveix per al mapa i per comprovar 
 | `type` | `trip_update` | `trip_update`, `vehicle_position` o `alert` |
 | `trip_id` | `demo-R11-0805` | Tren afectat (buit en un `alert` de línia) |
 | `route` | `R11` | Línia |
-| `delay_s` | `420` | Només a `trip_update` |
+| `delay_s` | `420` | Només a `trip_update` (absent si el tren s'ha cancel·lat o ha acabat) |
 | `stop_id` | `demo-caldes` | Parada a què es refereix el retard o la posició |
+| `next_stop_id` | `demo-caldes` | Només a `trip_update`: la propera parada del tren, combinant els dos feeds de Renfe |
 | `lat`, `lon` | `41.8650`, `2.8120` | Només a `vehicle_position` |
-| `status` | `en_curs` | Mateixos valors que a `train:{trip_id}` |
-| `text` | `Obres entre Sils i Maçanet` | Només a `alert` |
+| `current_status` | `STOPPED_AT` | Només a `vehicle_position`: `STOPPED_AT` (aturat a `stop_id`), `INCOMING_AT` o `IN_TRANSIT_TO` (hi va) |
+| `status` | `en_curs` | Mateixos valors que a `train:{trip_id}`. `finalitzat` quan el tren desapareix del feed de Renfe |
+| `alert_id` | `AVISO_530134` | Només a `alert` |
+| `text` | `Obres entre Sils i Maçanet` | Només a `alert` (en català si Renfe el dona) |
 | `ts` | `2026-11-03T07:45:20Z` | Hora de la dada de Renfe |
 
-Els consumer groups que el llegeixen (proposta): `live` (bloc 1), `notifier` (bloc 3), `history` i `reputation` (bloc 4).
+El recol·lector llegeix Renfe cada 30 s i hi escriu, per cada tren de Rodalies (`trip_id` que comença per `5135X`), un `trip_update` i, si en té la posició, un `vehicle_position`. Cada avís nou de les línies de Catalunya s'hi escriu un sol cop, un per línia.
+
+Els consumer groups que el llegeixen: `live` (bloc 1), `notifier` (bloc 3) i `history` (bloc 4).
+
+### `trains:seen` · Set · trens de l'última lectura
+
+Membres `trip_id` dels trens de Rodalies que hi havia a l'última lectura de Renfe. A cada volta el recol·lector escriu els d'ara a una clau temporal i fa `SDIFF trains:seen <temporal>`: els que hi eren i ja no hi són han acabat, i se n'envia un `trip_update` amb `status` `finalitzat`. Després, `RENAME` de la temporal a `trains:seen`. Tot en una transacció.
+
+### `alerts:seen` · Set · avisos de Renfe ja enviats
+
+Membres = id de cada avís de Renfe (`AVISO_530134`). `SADD` retorna 1 només la primera vegada: així cada avís entra a `stream:feed` un sol cop, encara que Renfe el repeteixi a cada lectura.
+
+### `cache:map:lines:{versió}` · String · recorreguts de les línies per al mapa
+
+JSON amb el recorregut simplificat de cada línia (`GET /map/lines`). Surt de les taules `routes`, `trips` i `shapes`; com que només canvia quan Renfe publica un horari nou, es guarda amb `SET ... EX 86400`. `{versió}` són els 12 primers caràcters de `horari:versio`.
 
 ### `stream:reports` · Stream · un event per report nou
 
@@ -206,4 +226,4 @@ Els missatges són JSON amb un camp `type`.
 | Canal | L'escriu | Missatges |
 |---|---|---|
 | `trip:{trip_id}` | Blocs 3 i 4 (el worker de reputació i la moderació hi envien `vots` amb el `status` nou) | `{"type": "estat", "train": {...camps de train:{trip_id}...}}`, `{"type": "report", "report": {...camps d'incident:{report_id}...}}`, `{"type": "vots", "report_id": 12, "confirmations": 4, "denials": 0, "status": "fiable"}` |
-| `trains:all` | Bloc 1 | `{"type": "estat", "train": {...camps de train:{trip_id}...}}` |
+| `trains:all` | Bloc 1 (`workers/live.py`, només quan canvia alguna cosa del tren) | `{"type": "estat", "train": {...camps de train:{trip_id}...}}`. El WebSocket `/ws/map` de l'API el reenvia al mapa |

@@ -1,9 +1,72 @@
 """Bloc 1 · Renfe en directe i mapa: endpoints de l'API.
 
-Previstos: GET /trains/{trip_id}, GET /map/trains, GET /map/lines i WS /ws/map.
+- GET /trains/{trip_id}  estat en directe d'un tren (RF-11, RF-13, RF-15, RNF-03)
+- GET /map/trains        tots els trens que circulen, amb la posició (RF-30, RF-31)
+- GET /map/lines         recorreguts de les línies de Rodalies (RF-30)
+- WS  /ws/map            els canvis dels trens en directe (canal trains:all, RD-05)
+
+Són públics: un visitant sense compte també pot veure els trens (RF-03).
 Cada endpoint crida el servei del bloc (app/services/directe.py).
 """
 
-from fastapi import APIRouter
+import asyncio
+import contextlib
+
+from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconnect, status
+
+from app.repositories import directe_repo
+from app.repositories.redis_repo import redis
+from app.schemas.directe import MapLineOut, TrainOut
+from app.services import directe as service
 
 router = APIRouter(tags=["Bloc 1 · Renfe en directe i mapa"])
+
+
+@router.get(
+    "/trains/{trip_id}",
+    summary="Estat en directe d'un tren (RF-11)",
+    responses={404: {"description": "Renfe no en diu res ara mateix (no circula o ja fa més de 2 h que ha acabat)"}},
+)
+async def get_train(trip_id: str) -> TrainOut:
+    train = await service.get_train(trip_id)
+    if train is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Aquest tren no té dades en directe ara mateix.")
+    return train
+
+
+@router.get("/map/trains", summary="Trens que circulen ara, amb la posició (RF-30)")
+async def map_trains(route: str | None = Query(default=None, max_length=10, description="Només una línia: R1, R11...")) -> list[TrainOut]:
+    return await service.get_map_trains(route)
+
+
+@router.get("/map/lines", summary="Recorreguts de les línies de Rodalies (RF-30)")
+async def map_lines() -> list[MapLineOut]:
+    return await service.get_map_lines()
+
+
+@router.websocket("/ws/map")
+async def map_ws(websocket: WebSocket) -> None:
+    """SUBSCRIBE trains:all i reenvia cada missatge al mapa: {"type": "estat", "train": {...}}."""
+    await websocket.accept()
+    pubsub = redis.pubsub()
+    await pubsub.subscribe(directe_repo.MAP_CHANNEL)
+
+    async def forward() -> None:
+        async for message in pubsub.listen():
+            if message.get("type") == "message":
+                await websocket.send_text(str(message["data"]))
+
+    async def until_closed() -> None:
+        with contextlib.suppress(WebSocketDisconnect):
+            while True:
+                await websocket.receive_text()
+
+    tasks = [asyncio.create_task(forward()), asyncio.create_task(until_closed())]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await pubsub.unsubscribe()
+        await pubsub.aclose()
