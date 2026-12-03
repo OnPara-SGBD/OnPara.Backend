@@ -42,8 +42,11 @@ def test_age_is_seconds_since_renfe():
 
 
 def test_map_trains_filters_by_line(client, monkeypatch):
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    train = {**TRAIN, "updated_at": now}
+
     async def fake_all():
-        return [TRAIN, {**TRAIN, "trip_id": "5135X1R4", "route": "R4"}, {**TRAIN, "trip_id": "5135X2R4", "route": "R4", "lat": ""}]
+        return [train, {**train, "trip_id": "5135X1R4", "route": "R4"}, {**train, "trip_id": "5135X2R4", "route": "R4", "lat": ""}]
 
     monkeypatch.setattr(directe_repo, "get_map_trains", fake_all)
     monkeypatch.setattr(directe_repo, "get_trip_info", fake_info)
@@ -238,3 +241,15 @@ def test_clip_shape_keeps_only_the_part_of_the_trip():
     line = [(41.0, 2.0 + i / 100) for i in range(10)]          # tota la línia, d'oest a est
     assert service.clip_shape(line, (41.0, 2.03), (41.0, 2.06)) == line[3:7]
     assert service.clip_shape(line, (41.0, 2.06), (41.0, 2.03)) == line[3:7][::-1]   # tren en sentit contrari
+
+
+def test_map_hides_trains_renfe_stopped_talking_about(client, monkeypatch):
+    fresh = (datetime.now(timezone.utc) - timedelta(seconds=40)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    stale = (datetime.now(timezone.utc) - timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    async def fake_all():
+        return [{**TRAIN, "updated_at": fresh}, {**TRAIN, "trip_id": "5135X9R1", "updated_at": stale}]
+
+    monkeypatch.setattr(directe_repo, "get_map_trains", fake_all)
+    monkeypatch.setattr(directe_repo, "get_trip_info", fake_info)
+    assert [t["trip_id"] for t in client.get("/map/trains").json()] == ["5135X25671R1"]

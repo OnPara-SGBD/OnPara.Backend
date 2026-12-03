@@ -92,8 +92,18 @@ async def get_train(trip_id: str) -> TrainOut | None:
     return train_out(state, trip_id, info.get(trip_id))
 
 
+# Al mapa només hi surten els trens dels quals Renfe ha dit alguna cosa fa poc (cada 20-30 s).
+# Renfe deixa de publicar alguns trens abans que arribin: el recol·lector ja no els dona per
+# acabats (vegeu collector.py), però al mapa no han de quedar quiets amb una posició de fa mitja
+# hora. La cartera, els propers trens i el trajecte continuen fent servir l'última dada.
+MAP_STALE_S = 5 * 60
+
+
 async def get_map_trains(route: str | None = None) -> list[TrainOut]:
-    states = [s for s in await directe_repo.get_map_trains() if s.get("lat") and s.get("lon")]
+    states = [
+        s for s in await directe_repo.get_map_trains()
+        if s.get("lat") and s.get("lon") and (age_s(s.get("updated_at")) or 0) <= MAP_STALE_S
+    ]
     if route:
         states = [s for s in states if (s.get("route") or "").upper() == route.upper()]
     # La destinació i el color no són a Redis (no canvien mai): surten de l'horari, d'un sol cop
