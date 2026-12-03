@@ -6,10 +6,21 @@ repositories/directe_repo.py per llegir i escriure a Redis i PostgreSQL.
 
 import json
 import math
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from app.repositories import directe_repo
-from app.schemas.directe import MapLineOut, TrainOut
+from app.schemas.directe import (
+    ArrivalOut,
+    MapLineOut,
+    MapStationOut,
+    PathStopOut,
+    StationArrivalsOut,
+    TrainOut,
+    TrainPathOut,
+)
+
+MADRID = ZoneInfo("Europe/Madrid")
 
 SIMPLIFY_M = 200   # dels recorreguts només es guarda un punt cada 200 m: prou per al mapa
 SAME_ENDS_M = 1500  # anada i tornada: si comencen i acaben a menys d'1,5 km, és el mateix traçat
@@ -40,18 +51,28 @@ def age_s(updated_at: str | None, now: datetime | None = None) -> int | None:
     return max(0, int(((now or datetime.now(timezone.utc)) - when).total_seconds()))
 
 
-def train_out(state: dict[str, str], trip_id: str | None = None,
-              info: tuple[str | None, str | None] | None = None) -> TrainOut:
-    """info = (destinació, color de la línia), de l'horari."""
+def departure_at(first_s: int | None, delay_s: int | None, now: datetime | None = None) -> datetime | None:
+    """Quan surt (o va sortir) el tren de la primera parada: horari d'avui + retard, hora local."""
+    if first_s is None:
+        return None
+    day = (now or datetime.now(MADRID)).astimezone(MADRID).date()
+    midnight = datetime(day.year, day.month, day.day, tzinfo=MADRID)
+    return midnight + timedelta(seconds=first_s + (delay_s or 0))
+
+
+def train_out(state: dict[str, str], trip_id: str | None = None, info: tuple | None = None) -> TrainOut:
+    """info = (destinació, color de la línia[, sortida en segons]), de l'horari."""
     status = state.get("status")
-    headsign, color = info or (None, None)
+    headsign, color, first_s = (tuple(info or ()) + (None, None, None))[:3]
+    delay_s = _int(state.get("delay_s"))
     return TrainOut(
         trip_id=trip_id or state["trip_id"],
         route=state.get("route") or None,
         headsign=headsign,
         route_color=f"#{color}" if color else None,
         status=status if status in ("programat", "en_curs", "cancellat", "finalitzat") else None,
-        delay_s=_int(state.get("delay_s")),
+        delay_s=delay_s,
+        departure_at=departure_at(first_s, delay_s),
         next_stop_id=state.get("next_stop_id") or None,
         next_stop_name=state.get("next_stop_name") or None,
         lat=_float(state.get("lat")),
@@ -145,3 +166,166 @@ async def get_map_lines() -> list[MapLineOut]:
     lines = build_lines(await directe_repo.get_line_shapes())
     await directe_repo.save_cached_lines(version, json.dumps([line.model_dump() for line in lines]))
     return lines
+
+
+# --- Estacions i propers trens ------------------------------------------------------
+
+ARRIVALS_BEFORE_S = 60 * 60   # un tren que havia de passar fa una hora pot arribar ara si porta retard
+ARRIVALS_AFTER_S = 2 * 3600   # i els que passaran les properes dues hores
+ARRIVALS_LIMIT = 8
+PATH_SIMPLIFY_M = 60          # el traçat d'un sol tren es dibuixa més fi que el de les línies
+
+
+def _lines(raw: str | None) -> list[str]:
+    return sorted({x for x in (raw or "").split(",") if x}, key=lambda r: (len(r), r))
+
+
+def hhmm(seconds: int) -> str:
+    """Segons des de la mitjanit (GTFS pot passar de 24 h) -> "HH:MM"."""
+    minutes = (seconds // 60) % (24 * 60)
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+async def get_map_stations() -> list[MapStationOut]:
+    stations = []
+    for stop_id, name, lines, loc in await directe_repo.map_stations():
+        try:
+            lon, lat = (float(x) for x in loc.split(","))
+        except ValueError:
+            continue
+        stations.append(MapStationOut(stop_id=stop_id, name=name, lat=round(lat, 5), lon=round(lon, 5), lines=_lines(lines)))
+    return sorted(stations, key=lambda s: s.name)
+
+
+def pick_arrivals(rows, states: dict[str, dict[str, str]], next_stops: dict[tuple[str, str], tuple[int, int]],
+                  now_s: int, limit: int = ARRIVALS_LIMIT) -> list[ArrivalOut]:
+    """Els propers trens que encara no han passat, ordenats per quan arribaran.
+
+    - Si Renfe en parla (train:{trip_id}): hora prevista = horari + retard. Si la seva propera
+      parada ja és més enllà d'aquesta estació, ja hi ha passat. Si ha acabat, no surt.
+    - El retard és com a mínim el que fa que havia de ser a la propera parada: si encara no hi
+      ha arribat, no hi pot arribar abans d'ara (a vegades Renfe diu 0 i el tren va molt tard).
+    - Un tren que encara no ha sortit de l'origen sempre és per venir.
+    - Si Renfe no en parla: encara no ha sortit (o no circula). Surt amb l'hora de l'horari,
+      només si encara no ha passat l'hora.
+    """
+    result: list[ArrivalOut] = []
+    for row in rows:
+        live = states.get(row.trip_id, {})
+        status = live.get("status") if live.get("status") in ("programat", "en_curs", "cancellat", "finalitzat") else None
+        if status == "finalitzat":
+            continue
+        delay = _int(live.get("delay_s")) if status == "en_curs" else None
+        next_stop = next_stops.get((row.trip_id, live.get("next_stop_id", ""))) if status == "en_curs" else None
+        if next_stop is not None and row.first_s + (delay or 0) <= now_s:  # ja circula
+            delay = max(delay or 0, now_s - next_stop[1])
+        expected_s = row.time_s + (delay or 0)
+        departed = row.first_s + (delay or 0) <= now_s
+        if next_stop is not None:
+            # La propera parada ja és més enllà: aquí ja hi ha passat. Si encara no ha sortit de
+            # l'origen, no: Renfe ja posa la propera parada als trens que esperen per sortir.
+            if next_stop[0] > row.stop_sequence and departed:
+                continue
+        elif expected_s < now_s - 60:
+            continue      # sense dades de Renfe i l'hora ja ha passat
+        result.append(ArrivalOut(
+            trip_id=row.trip_id,
+            route=row.route,
+            route_color=f"#{row.route_color}" if row.route_color else None,
+            headsign=row.headsign,
+            origin=row.origin,
+            scheduled=hhmm(row.time_s),
+            expected=hhmm(expected_s) if delay is not None else None,
+            delay_s=delay,
+            minutes=max(0, round((expected_s - now_s) / 60)),
+            status=status,
+            ends_here=row.ends_here,
+        ))
+    result.sort(key=lambda a: (a.minutes, a.scheduled))
+    return result[:limit]
+
+
+async def get_station_arrivals(stop_id: str, now: datetime | None = None) -> StationArrivalsOut | None:
+    station = await directe_repo.get_station(stop_id)
+    if not station:
+        return None
+    now = (now or datetime.now(MADRID)).astimezone(MADRID)
+    now_s = now.hour * 3600 + now.minute * 60 + now.second
+    rows = await directe_repo.station_arrivals(stop_id, now.date(), max(0, now_s - ARRIVALS_BEFORE_S), now_s + ARRIVALS_AFTER_S)
+    states = await directe_repo.live_states([r.trip_id for r in rows])
+    pairs = [(trip_id, st["next_stop_id"]) for trip_id, st in states.items() if st.get("next_stop_id")]
+    next_stops = await directe_repo.stop_sequences(pairs)
+    return StationArrivalsOut(
+        stop_id=stop_id,
+        name=station.get("name", stop_id),
+        lines=_lines(station.get("lines")),
+        arrivals=pick_arrivals(rows, states, next_stops, now_s),
+    )
+
+
+# --- Trajecte d'un tren ---------------------------------------------------------------
+
+def clip_shape(points: list[tuple[float, float]], first: tuple[float, float],
+               last: tuple[float, float]) -> list[tuple[float, float]]:
+    """El tros del traçat entre la primera i l'última parada del tren.
+
+    Renfe fa servir el mateix traçat per a tota la línia: un tren curt (Mataró -> L'Hospitalet)
+    té el traçat sencer de la R1 (Maçanet -> Molins). Es retalla pels punts més propers a les dues
+    parades, en el sentit del tren.
+    """
+    if len(points) < 2:
+        return points
+
+    def nearest(target: tuple[float, float]) -> int:
+        return min(range(len(points)), key=lambda i: distance_m(points[i], target))
+
+    a, b = nearest(first), nearest(last)
+    if a == b:
+        return [first, last]
+    return points[a:b + 1] if a < b else points[b:a + 1][::-1]
+
+
+async def get_train_path(trip_id: str) -> TrainPathOut | None:
+    header, stops, shape = await directe_repo.trip_path(trip_id)
+    if header is None:
+        return None
+    route, color, headsign = header
+    live = await directe_repo.get_train(trip_id)
+    status = live.get("status") if live.get("status") in ("programat", "en_curs", "cancellat", "finalitzat") else None
+    delay = _int(live.get("delay_s")) if status == "en_curs" else None
+    next_stop = live.get("next_stop_id") if status == "en_curs" else None
+    next_index = next((i for i, st in enumerate(stops) if st[0] == next_stop), None)
+    now = datetime.now(MADRID)
+    now_s = now.hour * 3600 + now.minute * 60 + now.second
+    if stops and next_index is not None and stops[0][4] + (delay or 0) > now_s:
+        next_index = 0  # encara espera a l'origen: Renfe ja li posa la 2a parada com a propera
+    elif next_index is not None:  # com a les arribades: no pot arribar a la propera parada abans d'ara
+        delay = max(delay or 0, now_s - stops[next_index][4])
+    path_stops = [
+        PathStopOut(
+            stop_id=stop_id,
+            name=name,
+            lat=round(lat, 5),
+            lon=round(lon, 5),
+            scheduled=hhmm(time_s),
+            expected=hhmm(time_s + delay) if delay is not None else None,
+            passed=status == "finalitzat" or (next_index is not None and i < next_index),
+            is_next=next_index == i,
+        )
+        for i, (stop_id, name, lat, lon, time_s) in enumerate(stops)
+    ]
+    points = [(round(lat, 5), round(lon, 5)) for lat, lon in shape]
+    if len(points) < 2 or len(path_stops) < 2:  # sense traçat: es dibuixa de parada a parada
+        points = [(st.lat, st.lon) for st in path_stops]
+    else:
+        points = clip_shape(points, (path_stops[0].lat, path_stops[0].lon), (path_stops[-1].lat, path_stops[-1].lon))
+    return TrainPathOut(
+        trip_id=trip_id,
+        route=route,
+        route_color=f"#{color}" if color else None,
+        headsign=headsign,
+        status=status,
+        delay_s=delay,
+        shape=simplify(points, PATH_SIMPLIFY_M),
+        stops=path_stops,
+    )
