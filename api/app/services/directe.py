@@ -214,7 +214,11 @@ def pick_arrivals(rows, states: dict[str, dict[str, str]], next_stops: dict[tupl
         live = states.get(row.trip_id, {})
         status = live.get("status") if live.get("status") in ("programat", "en_curs", "cancellat", "finalitzat") else None
         if status == "finalitzat":
-            continue
+            # Renfe deixa de publicar alguns trens abans d'arribar: si per horari encara ha de
+            # passar per aquí d'aquí a més de 10 min, surt amb l'hora de l'horari (sense directe)
+            if row.time_s + max(_int(live.get("delay_s")) or 0, 0) <= now_s + 600:
+                continue
+            status, live = None, {}
         delay = _int(live.get("delay_s")) if status == "en_curs" else None
         next_stop = next_stops.get((row.trip_id, live.get("next_stop_id", ""))) if status == "en_curs" else None
         if next_stop is not None and row.first_s + (delay or 0) <= now_s:  # ja circula
@@ -292,11 +296,13 @@ async def get_train_path(trip_id: str) -> TrainPathOut | None:
     route, color, headsign = header
     live = await directe_repo.get_train(trip_id)
     status = live.get("status") if live.get("status") in ("programat", "en_curs", "cancellat", "finalitzat") else None
+    now = datetime.now(MADRID)
+    now_s = now.hour * 3600 + now.minute * 60 + now.second
+    if status == "finalitzat" and stops and stops[-1][4] + max(_int(live.get("delay_s")) or 0, 0) > now_s + 600:
+        status = None  # Renfe n'ha deixat de parlar abans d'hora: horari previst, sense directe
     delay = _int(live.get("delay_s")) if status == "en_curs" else None
     next_stop = live.get("next_stop_id") if status == "en_curs" else None
     next_index = next((i for i, st in enumerate(stops) if st[0] == next_stop), None)
-    now = datetime.now(MADRID)
-    now_s = now.hour * 3600 + now.minute * 60 + now.second
     if stops and next_index is not None and stops[0][4] + (delay or 0) > now_s:
         next_index = 0  # encara espera a l'origen: Renfe ja li posa la 2a parada com a propera
     elif next_index is not None:  # com a les arribades: no pot arribar a la propera parada abans d'ara

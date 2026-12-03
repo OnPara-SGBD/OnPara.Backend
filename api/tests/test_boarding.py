@@ -66,7 +66,13 @@ def test_after_midnight_train_from_yesterday():
 
 def test_cancelled_and_finished_by_renfe():
     assert "cancel·lat" in decide_boarding(NOW, schedule(8, 9.5), {"status": "cancellat"}).reason
-    assert "ja ha arribat" in decide_boarding(NOW, schedule(8, 9.5), {"status": "finalitzat"}).reason
+    assert "ja ha fet el recorregut" in decide_boarding(NOW, schedule(6, 7), {"status": "finalitzat"}).reason
+    assert "ja ha arribat" in decide_boarding(NOW, None, {"status": "finalitzat"}).reason
+
+
+def test_renfe_stopped_publishing_but_the_timetable_says_it_still_runs():
+    """Renfe deixa de publicar alguns trens abans que arribin: el collector els dona per acabats."""
+    assert decide_boarding(NOW, schedule(8, 9.5), {"status": "finalitzat"}).allowed
 
 
 def test_renfe_says_it_is_running():

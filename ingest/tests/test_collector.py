@@ -185,3 +185,50 @@ def test_a_new_timetable_version_is_still_rodalies():
     )
     assert list(trains) == ["5136J15854R11"]
     assert trains["5136J15854R11"].route == "R11"
+
+
+# --- Trens que desapareixen del feed abans d'arribar --------------------------------------
+
+from datetime import date, datetime, timedelta  # noqa: E402
+
+from collector import MADRID, finished_trains, has_ended, scheduled_end  # noqa: E402
+
+NOW = datetime(2026, 12, 3, 19, 40, tzinfo=MADRID)
+
+
+def test_scheduled_end_after_midnight():
+    assert scheduled_end(date(2026, 12, 3), 24 * 3600 + 15 * 60) == datetime(2026, 12, 4, 0, 15, tzinfo=MADRID)
+
+
+def test_a_train_that_vanishes_half_an_hour_early_has_not_ended():
+    """El cas real: un R11 Sils -> Girona desapareix a les 19:37 i havia d'arribar a les 20:07 (+3)."""
+    end = datetime(2026, 12, 3, 20, 7, tzinfo=MADRID)
+    assert not has_ended(end, 180, NOW)
+    assert has_ended(end, 180, NOW + timedelta(minutes=22))   # 20:02: a 8 min del final, prou
+    assert has_ended(None, None, NOW)                          # no és a l'horari: com sempre
+
+
+class FakeSchedule:
+    def __init__(self, ends):
+        self.ends_by_trip, self.conn = ends, None
+
+    def ends(self, trip_ids):
+        return {t: e for t, e in self.ends_by_trip.items() if t in trip_ids}
+
+
+class FakeHashes:
+    def __init__(self, delays):
+        self.delays = delays
+
+    def hget(self, key, field):
+        return self.delays.get(key.removeprefix("train:"))
+
+
+def test_finished_trains_only_the_ones_whose_time_has_come():
+    schedule = FakeSchedule({
+        "EARLY": datetime(2026, 12, 3, 20, 7, tzinfo=MADRID),   # desaparegut 27 min abans
+        "DONE": datetime(2026, 12, 3, 19, 35, tzinfo=MADRID),   # ja havia d'haver arribat
+        "LATE": datetime(2026, 12, 3, 19, 35, tzinfo=MADRID),   # però porta +20 min
+    })
+    r = FakeHashes({"EARLY": "180", "LATE": "1200"})
+    assert finished_trains(r, {"EARLY", "DONE", "LATE", "UNKNOWN"}, schedule, NOW) == {"DONE", "UNKNOWN"}

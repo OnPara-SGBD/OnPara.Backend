@@ -74,7 +74,7 @@ Membre `trip_id`, amb la posició del tren. Serveix per al mapa i per comprovar 
 | `next_stop_id` | `demo-caldes` | Només a `trip_update`: la propera parada del tren, combinant els dos feeds de Renfe |
 | `lat`, `lon` | `41.8650`, `2.8120` | Només a `vehicle_position` |
 | `current_status` | `STOPPED_AT` | Només a `vehicle_position`: `STOPPED_AT` (aturat a `stop_id`), `INCOMING_AT` o `IN_TRANSIT_TO` (hi va) |
-| `status` | `en_curs` | Mateixos valors que a `train:{trip_id}`. `finalitzat` quan el tren desapareix del feed de Renfe |
+| `status` | `en_curs` | Mateixos valors que a `train:{trip_id}`. `finalitzat` quan el tren desapareix del feed de Renfe i, segons l'horari, ja és a menys de 10 min del final |
 | `alert_id` | `AVISO_530134` | Només a `alert` |
 | `text` | `Obres entre Sils i Maçanet` | Només a `alert` (en català si Renfe el dona) |
 | `ts` | `2026-11-03T07:45:20Z` | Hora de la dada de Renfe |
@@ -85,7 +85,7 @@ Els consumer groups que el llegeixen: `live` (bloc 1), `notifier` (bloc 3) i `hi
 
 ### `trains:seen` · Set · trens de l'última lectura
 
-Membres `trip_id` dels trens de Rodalies que hi havia a l'última lectura de Renfe. A cada volta el recol·lector escriu els d'ara a una clau temporal i fa `SDIFF trains:seen <temporal>`: els que hi eren i ja no hi són han acabat, i se n'envia un `trip_update` amb `status` `finalitzat`. Després, `RENAME` de la temporal a `trains:seen`. Tot en una transacció.
+Membres `trip_id` dels trens de Rodalies que hi havia a l'última lectura de Renfe. A cada volta el recol·lector escriu els d'ara a una clau temporal i fa `SDIFF trains:seen <temporal>`: els que hi eren i ja no hi són. Després, `RENAME` de la temporal a `trains:seen`. Tot en una transacció. Dels desapareguts, només han acabat (i se n'envia un `trip_update` amb `status` `finalitzat`) els que, segons l'horari de PostgreSQL i l'últim retard, ja són a menys de 10 min de l'última parada: Renfe deixa de publicar alguns trens fins a mitja hora abans d'arribar, o els treu uns minuts i els torna a posar. Els altres es tornen a afegir a `trains:seen` (SADD) i es tornen a mirar a la volta següent.
 
 ### `alerts:seen` · Set · avisos de Renfe ja enviats
 

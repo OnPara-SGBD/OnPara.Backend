@@ -40,6 +40,16 @@ class Boarding:
     opens_at: str | None = None   # "07:50": a partir de quan, si encara és d'hora
 
 
+ENDED_MARGIN_S = 10 * 60
+
+
+def schedule_passed(time_s: int, delay_s: int | None, now: datetime | None = None) -> bool:
+    """Si l'hora de l'horari d'avui (segons des de mitjanit) + el retard ja és a menys de 10 min d'ara."""
+    now = (now or datetime.now(LOCAL_TZ)).astimezone(LOCAL_TZ)
+    now_s = now.hour * 3600 + now.minute * 60 + now.second
+    return time_s + max(delay_s or 0, 0) - ENDED_MARGIN_S <= now_s
+
+
 def _fresh(updated_at: str | None, now: datetime) -> bool:
     try:
         when = datetime.fromisoformat((updated_at or "").replace("Z", "+00:00"))
@@ -52,21 +62,23 @@ def decide_boarding(now: datetime, schedule: reports_repo.TripSchedule | None, l
     """Si ara es pot dir que s'ha pujat a aquest tren (i reportar-hi). Funció pura: es prova sense bases.
 
     1. Si el tren no existeix (ni a l'horari ni en directe), no.
-    2. Si Renfe diu que està cancel·lat o que ja ha acabat, no.
+    2. Si Renfe diu que està cancel·lat, no.
     3. Si Renfe diu ara mateix que circula, sí.
     4. Si no, l'horari: avui (o ahir, per als trens de després de mitjanit), des de 15 min abans
        de sortir fins a 30 min després d'arribar, comptant-hi el retard que se sàpiga.
+       "finalitzat" també passa per l'horari: Renfe deixa de publicar alguns trens abans que
+       arribin, i si l'horari diu que encara circula, encara s'hi pot ser.
     """
     status = live.get("status") if live else None
     if schedule is None and not live:
         return Boarding(False, "Aquest tren no existeix a l'horari de Renfe.")
     if status == "cancellat":
         return Boarding(False, "Aquest tren està cancel·lat: avui no circula.")
-    if status == "finalitzat":
-        return Boarding(False, "Aquest tren ja ha arribat al final del recorregut.")
     if status == "en_curs" and _fresh(live.get("updated_at"), now):
         return Boarding(True)
     if schedule is None:
+        if status == "finalitzat":
+            return Boarding(False, "Aquest tren ja ha arribat al final del recorregut.")
         return Boarding(False, "Ara mateix no tenim dades d'aquest tren.")
 
     try:
@@ -253,6 +265,8 @@ async def get_train_stops(trip_id: str, user: CurrentUser) -> TrainStopsOut:
         )
 
     next_index = next((i for i, s in enumerate(raw_stops) if s[1] == next_stop_id), None)
+    # "finalitzat" només si l'horari hi està d'acord: Renfe deixa de publicar alguns trens abans d'arribar
+    finished = train_status == "finalitzat" and bool(raw_stops) and schedule_passed(raw_stops[-1][3], delay_s)
 
     stops: list[StopOut] = []
     for idx, (seq, stop_id, name, dep_s) in enumerate(raw_stops):
@@ -261,7 +275,7 @@ async def get_train_stops(trip_id: str, user: CurrentUser) -> TrainStopsOut:
             if delay_s is not None and train_status != "cancellat"
             else None
         )
-        passed = train_status == "finalitzat" or (next_index is not None and idx < next_index)
+        passed = finished or (next_index is not None and idx < next_index)
         is_next = train_status == "en_curs" and next_index == idx
         stops.append(
             StopOut(

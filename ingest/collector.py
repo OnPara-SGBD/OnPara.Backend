@@ -3,8 +3,11 @@
 A cada volta:
 1. Baixa els tres feeds GTFS-RT de Renfe (retards, posicions i avisos) i es queda amb Rodalies.
 2. Per cada tren, XADD stream:feed d'un trip_update i, si en té la posició, d'un vehicle_position.
-3. Els trens que hi eren a la volta anterior i ja no hi són han acabat: SDIFF amb trains:seen
-   i un trip_update amb status "finalitzat" per a cadascun.
+3. Els trens que hi eren a la volta anterior i ja no hi són: SDIFF amb trains:seen. Només
+   s'han acabat (trip_update amb status "finalitzat") si, segons l'horari (PostgreSQL) i
+   l'últim retard, ja són a prop de l'última parada. Renfe deixa de publicar alguns trens fins
+   a mitja hora abans d'arribar (2026-12-03: un R11 Sils -> Girona va desaparèixer a les 19:37 i
+   arribava a les 20:10); aquests es tornen a mirar a cada volta fins que toca.
 4. Cada avís nou de Renfe sobre una línia de Catalunya, un sol cop (SADD alerts:seen).
 5. SET ingest:heartbeat: l'hora de l'última volta, perquè es vegi que la ingesta va.
 
@@ -18,14 +21,17 @@ import logging
 import re
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import httpx
+import psycopg
 import redis
 from google.protobuf.message import DecodeError
 from google.transit import gtfs_realtime_pb2 as gtfs
 
 from common.config import (
+    DATABASE_URL,
     POLL_SECONDS,
     REDIS_URL,
     RENFE_ALERTS_URL,
@@ -44,6 +50,8 @@ ALERTS_SEEN_KEY = "alerts:seen"     # avisos de Renfe ja enviats (Set)
 ALERTS_SEEN_TTL = 24 * 3600
 HEARTBEAT_KEY = "ingest:heartbeat"
 NO_STOP = "00000"                   # Renfe fa servir aquest stop_id quan no sap la parada
+MADRID = ZoneInfo("Europe/Madrid")
+ENDED_MARGIN = timedelta(minutes=10)  # un tren que desapareix a menys de 10 min del final, ha acabat
 
 # "5136J25601R1" -> "R1". La lletra del mig ("X", "J"...) canvia amb cada versió de l'horari.
 _TRIP_ROUTE = re.compile(r"^\d{4}[A-Z]\d+([A-Z]\w*)$")
@@ -236,13 +244,75 @@ def replace_seen(r: redis.Redis, trip_ids: set[str]) -> set[str]:
     return set(results[2 if trip_ids else 1])
 
 
+# --- Quan un tren desaparegut ha acabat de debò ---------------------------------------
+
+def scheduled_end(service_date: date, end_s: int) -> datetime:
+    """L'hora d'arribada a l'última parada (GTFS pot passar de 24 h: trens de després de mitjanit)."""
+    midnight = datetime(service_date.year, service_date.month, service_date.day, tzinfo=MADRID)
+    return midnight + timedelta(seconds=end_s)
+
+
+def has_ended(end_at: datetime | None, delay_s: int | None, now: datetime) -> bool:
+    """Si un tren que ja no és al feed ha acabat: ja és (gairebé) l'hora d'arribar, amb el retard.
+
+    Si no és a l'horari (end_at None) no es pot saber: es dona per acabat, com sempre.
+    """
+    if end_at is None:
+        return True
+    return end_at + timedelta(seconds=max(delay_s or 0, 0)) - ENDED_MARGIN <= now
+
+
+class Schedule:
+    """L'hora d'arribada de cada tren a l'última parada, de l'horari de PostgreSQL."""
+
+    def __init__(self, dsn: str = DATABASE_URL):
+        self.dsn = dsn
+        self.conn: psycopg.Connection | None = None
+
+    def ends(self, trip_ids: list[str]) -> dict[str, datetime]:
+        if not trip_ids:
+            return {}
+        if self.conn is None or self.conn.closed:
+            self.conn = psycopg.connect(self.dsn, autocommit=True, connect_timeout=5)
+        # Cada trip_id de Renfe és d'un sol dia (5136J = el dijous 3): el seu calendari té una data
+        rows = self.conn.execute(
+            """
+            SELECT t.trip_id, c.start_date, extract(epoch FROM max(st.arrival_time))::int
+              FROM trips t
+              JOIN calendar c   ON c.service_id = t.service_id
+              JOIN stop_times st ON st.trip_id = t.trip_id
+             WHERE t.trip_id = ANY(%s)
+             GROUP BY t.trip_id, c.start_date
+            """,
+            (trip_ids,),
+        ).fetchall()
+        return {trip_id: scheduled_end(day, end_s) for trip_id, day, end_s in rows}
+
+
+def finished_trains(r: redis.Redis, gone: set[str], schedule: Schedule, now: datetime) -> set[str]:
+    """Dels trens que ja no són al feed, els que han acabat de debò (vegeu has_ended)."""
+    if not gone:
+        return set()
+    try:
+        ends = schedule.ends(sorted(gone))
+    except psycopg.Error as exc:  # sense horari no es pot saber: es fa com abans
+        log.warning("No s'ha pogut consultar l'horari per als trens desapareguts: %s", exc)
+        schedule.conn = None
+        return set(gone)
+    delays = {trip_id: r.hget(f"train:{trip_id}", "delay_s") for trip_id in gone}
+    return {
+        trip_id for trip_id in gone
+        if has_ended(ends.get(trip_id), int(float(delays[trip_id])) if delays[trip_id] else None, now)
+    }
+
+
 def fetch(client: httpx.Client, url: str) -> gtfs.FeedMessage:
     response = client.get(url)
     response.raise_for_status()
     return parse(response.content)
 
 
-def collect_once(r: redis.Redis, client: httpx.Client) -> dict[str, int]:
+def collect_once(r: redis.Redis, client: httpx.Client, schedule: Schedule) -> dict[str, int]:
     """Una volta sencera. Llança una excepció (i no escriu res) si Renfe no respon."""
     trip_updates = fetch(client, RENFE_TRIP_UPDATES_URL)
     positions = fetch(client, RENFE_VEHICLE_POSITIONS_URL)
@@ -264,7 +334,11 @@ def collect_once(r: redis.Redis, client: httpx.Client) -> dict[str, int]:
             count += 1
     pipe.execute()
 
-    finished = replace_seen(r, set(trains))
+    gone = replace_seen(r, set(trains))
+    finished = finished_trains(r, gone, schedule, datetime.now(MADRID))
+    waiting = gone - finished
+    if waiting:  # han desaparegut abans d'hora: es tornen a mirar a la volta següent
+        r.sadd(SEEN_KEY, *waiting)
     for trip_id in sorted(finished):
         r.xadd(FEED_KEY, finished_event(trip_id, int(time.time())), maxlen=STREAM_MAXLEN, approximate=True)
 
@@ -277,19 +351,21 @@ def collect_once(r: redis.Redis, client: httpx.Client) -> dict[str, int]:
     r.expire(ALERTS_SEEN_KEY, ALERTS_SEEN_TTL)
 
     r.set(HEARTBEAT_KEY, iso(int(time.time())), ex=90)
-    return {"trens": len(trains), "events": count, "finalitzats": len(finished), "avisos_nous": new_alerts}
+    return {"trens": len(trains), "events": count, "finalitzats": len(finished), "desapareguts_abans_d_hora": len(waiting),
+            "avisos_nous": new_alerts}
 
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)  # una línia per volta, no una per petició
     r = redis.Redis.from_url(REDIS_URL, decode_responses=True)
+    schedule = Schedule()
     log.info("Recol·lector en marxa: Renfe -> %s cada %s s", FEED_KEY, POLL_SECONDS)
     with httpx.Client(timeout=15, follow_redirects=True) as client:
         while True:
             started = time.monotonic()
             try:
-                counts = collect_once(r, client)
+                counts = collect_once(r, client, schedule)
                 log.info("Volta feta: %s", ", ".join(f"{v} {k}" for k, v in counts.items()))
             except (httpx.HTTPError, DecodeError) as exc:  # Renfe no respon o envia una cosa estranya
                 log.warning("Renfe no respon (%s): es torna a provar d'aquí %s s", exc, POLL_SECONDS)

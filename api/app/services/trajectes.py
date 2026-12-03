@@ -358,17 +358,21 @@ def ticket_out(row: trajectes_repo.TicketRow, state: dict[str, str] | None, when
     )
 
 
+FINISHED_MARGIN = timedelta(minutes=10)
+
+
 def has_arrived(row: trajectes_repo.TicketRow, state: dict[str, str] | None, now: datetime) -> bool:
     """Si el tren ja ha arribat a la destinació, comptant-hi el retard en directe."""
     if row.service_date < now.date() - timedelta(days=1):
         return True
-    if state and state.get("status") == "finalitzat":
-        return True
+    finished = bool(state and state.get("status") == "finalitzat")
     if row.arrival_s is None:  # el tren ja no és a l'horari: s'acaba el dia
-        return row.service_date < now.date()
+        return finished or row.service_date < now.date()
     delay = live_from(state).delay_s if state else None
     arrival = at(row.service_date, row.arrival_s) + timedelta(seconds=max(delay or 0, 0))
-    return arrival < now
+    # Renfe deixa de publicar alguns trens fins a mitja hora abans d'arribar i aleshores consten
+    # com a "finalitzat": només es creu si l'hora d'arribada (amb el retard) és a menys de 10 min
+    return arrival - (FINISHED_MARGIN if finished else timedelta(0)) < now
 
 
 def runs_today(row: trajectes_repo.TicketRow, now: datetime) -> bool:
