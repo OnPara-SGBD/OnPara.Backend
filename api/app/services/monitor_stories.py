@@ -12,6 +12,11 @@ PUBLISH si n'hi ha) i se'n fa una "història":
 
 Els passos s'expliquen sense paraules tècniques; les ordres de veritat s'envien igualment
 perquè la pantalla les pugui ensenyar a qui les vulgui veure.
+
+Els serveis que treballen per lots (el recol·lector i els workers que llegeixen stream:feed)
+fan centenars d'ordres seguides a cada volta de Renfe, cada 30 s. Tot el lot és una sola
+història ("El mapa es posa al dia: 118 trens"), amb els passos sumats: si no, la pantalla
+s'ompliria de targetes iguals.
 """
 
 import json
@@ -21,7 +26,13 @@ from dataclasses import dataclass, field
 from app.services.monitor import RedisEvent
 
 GAP_S = 0.15          # ordres més separades que això ja són una altra acció
-MAX_ITEMS = 60        # una "història" no pot créixer per sempre (per exemple, durant el seed)
+MAX_ITEMS = 400       # una "història" no pot créixer per sempre (per exemple, durant el seed)
+MAX_ITEMS_BULK = 6000  # un lot de Renfe: ~240 missatges, i cada worker en fa unes quantes ordres per missatge
+MAX_COMMANDS = 8      # ordres de veritat que s'envien per pas (la resta només es compten)
+REPEAT_S = 75         # una pantalla que es torna a llegir sola (cada 15, 30 o 60 s) no es repeteix
+
+# Serveis que treballen per lots: un PUBLISH no tanca la història (n'hi pot haver un per tren)
+BULK = frozenset({"ingest", "live", "notifier", "history", "horari", "habituals"})
 
 
 @dataclass
@@ -38,14 +49,15 @@ class StoryBuilder:
     _closed: list[list[Item]] = field(default_factory=list)
 
     def add(self, event: RedisEvent, argv: list[str]) -> None:
+        bulk = event.client in BULK
         items = self._open.get(event.client)
-        if items and (event.t - items[-1].event.t > GAP_S or len(items) >= MAX_ITEMS):
+        if items and (event.t - items[-1].event.t > GAP_S or len(items) >= (MAX_ITEMS_BULK if bulk else MAX_ITEMS)):
             self._closed.append(items)
             items = None
         if items is None:
             items = self._open[event.client] = []
         items.append(Item(event, argv))
-        if event.command == "PUBLISH":
+        if event.command == "PUBLISH" and not bulk:
             # Avisar els mòbils és l'últim pas de cada acció (report, vot, comprovació). El que
             # ve després és una altra cosa: normalment, els mòbils que tornen a carregar la pantalla.
             self._closed.append(items)
@@ -68,12 +80,29 @@ class Lookup:
     Les funcions les passa el WebSocket (llegeixen PostgreSQL i Redis) i aquí es guarden en memòria.
     """
 
-    def __init__(self, trips, usernames, report_author) -> None:
+    def __init__(self, trips, usernames, report_author, stations=None) -> None:
         self._trips, self._usernames, self._report_author = trips, usernames, report_author
+        self._stations = stations
         self._trip_cache: dict[str, str] = {}
         self._user_cache: dict[int, str] = {}
         self._author_cache: dict[str, str] = {}
+        self._station_cache: dict[str, str] = {}
         self.last_publish: dict[str, float] = {}  # tren -> hora de l'últim avís als mòbils
+        self.last_screen: dict[tuple[str, str], float] = {}  # (servei, títol) -> última vegada
+
+    async def station(self, stop_id: str) -> str:
+        if stop_id not in self._station_cache:
+            name = await self._stations(stop_id) if self._stations else None
+            self._station_cache[stop_id] = name or stop_id
+        return self._station_cache[stop_id]
+
+    def repeated(self, client: str, title: str, t: float) -> bool:
+        """Si la mateixa pantalla s'ha llegit fa poc: és el mòbil que es posa al dia sol."""
+        if len(self.last_screen) > 500:
+            self.last_screen.clear()
+        last = self.last_screen.get((client, title))
+        self.last_screen[(client, title)] = t
+        return last is not None and t - last < REPEAT_S
 
     async def trip(self, trip_id: str | None) -> str:
         if not trip_id:
@@ -156,6 +185,19 @@ def _plain(item: Item) -> str:
         if cmd == "XACK":
             return "Marca a la cua que aquesta dada ja està feta."
     if fam == "pubsub":
+        channel = e.key or ""
+        if cmd in ("SUBSCRIBE", "PSUBSCRIBE"):
+            if channel == "trains:all":
+                return "Es queda escoltant els canvis de tots els trens, per moure'ls al mapa."
+            if channel.endswith(":avisos"):
+                return "Es queda escoltant els avisos d'aquesta persona."
+            return "Es queda escoltant els avisos d'aquest tren."
+        if cmd in ("UNSUBSCRIBE", "PUNSUBSCRIBE"):
+            return "Deixa d'escoltar el canal: el mòbil ha tancat la pantalla."
+        if channel == "trains:all":
+            return "Avisa a l'instant tots els mòbils que tenen el mapa obert."
+        if channel.endswith(":avisos"):
+            return "Envia l'avís a l'instant al mòbil de la persona, si té l'app oberta."
         return "Avisa a l'instant tots els mòbils que tenen aquest tren obert, sense que hagin de tornar a preguntar."
     if fam == "rep:pending":
         if cmd == "ZADD":
@@ -183,6 +225,8 @@ def _plain(item: Item) -> str:
             return "Mira si Renfe ha cancel·lat el tren."
         if cmd in ("HSET", "HMSET"):
             return "Guarda com va el tren ara mateix (retard, propera parada)."
+        if who == "live":
+            return "Llegeix com anava el tren, per saber què ha canviat."
         return "Llegeix com va el tren ara mateix: retard i propera parada, d'una sola vegada."
     if fam == "riders":
         if cmd == "SADD":
@@ -191,7 +235,13 @@ def _plain(item: Item) -> str:
             return "Compta quanta gent va en aquest tren."
         return "Mira si aquesta persona ha dit que va en aquest tren."
     if fam == "trains:geo":
-        return "Guarda on és el tren al mapa." if cmd == "GEOADD" else "Busca quins trens hi ha a prop."
+        if cmd == "GEOADD":
+            return "Guarda on és el tren al mapa."
+        if cmd == "ZREM":
+            return "Treu del mapa els trens que ja han acabat."
+        if cmd in ("ZRANGE", "ZCARD"):
+            return "Agafa la llista dels trens que hi ha al mapa."
+        return "Busca quins trens hi ha a prop."
     if fam == "ts":
         if cmd == "TS.ADD":
             return "Apunta el retard d'ara a l'historial del tren."
@@ -203,11 +253,67 @@ def _plain(item: Item) -> str:
     if fam == "heartbeat":
         return "Deixa una marca que diu «estic funcionant» (s'esborra sola si deixa de fer-ho)."
     if fam == "search":
+        if cmd in ("HSET", "HMSET"):
+            return "Guarda la fitxa de l'estació: Redis Search la indexa sola."
+        if cmd in ("HGET", "HMGET", "HGETALL"):
+            return "Llegeix el nom de l'estació."
+        if cmd == "FT.AGGREGATE":
+            return "Busca les estacions més properes, ordenades per distància."
+        if cmd == "FT.INFO":
+            return "Comprova que l'índex de cerca d'estacions existeix."
+        if cmd in ("FT.CREATE", "FT.DROPINDEX"):
+            return "Prepara l'índex de cerca d'estacions."
         return "Busca estacions pel nom, encara que no s'escriguin exactament igual."
-    if cmd in ("SUBSCRIBE", "PSUBSCRIBE"):
-        return "Es queda escoltant els avisos d'aquest tren."
-    if cmd in ("UNSUBSCRIBE", "PUNSUBSCRIBE"):
-        return "Deixa d'escoltar els avisos d'aquest tren."
+    if fam == "seen":
+        if (e.key or "").startswith("alerts:"):
+            return "Mira si l'avís de Renfe és nou: un Set no el repeteix, així s'envia un sol cop."
+        if cmd == "SDIFF" or cmd == "SDIFFSTORE":
+            return "Compara amb la volta anterior: els trens que ja no hi són han acabat."
+        if cmd == "RENAME":
+            return "Substitueix la llista de la volta anterior per la d'ara."
+        if cmd in ("DEL", "UNLINK"):
+            return "Prepara una llista buida per als trens d'aquesta volta."
+        if cmd == "SADD":
+            return "Apunta quins trens hi ha ara, per saber després quins han desaparegut."
+        return "Llegeix quins trens hi havia a la volta anterior."
+    if fam == "searches":
+        if cmd == "ZINCRBY":
+            return "Suma un punt a l'estació al rànquing de les més buscades."
+        if cmd == "ZADD":
+            return "Apunta el trajecte a les cerques recents de la persona, ordenades per hora."
+        if cmd in ("ZREMRANGEBYRANK", "ZREMRANGEBYSCORE"):
+            return "Només en guarda les últimes."
+        if (e.key or "") == "stations:popular":
+            return "Agafa les estacions més buscades: ja estan ordenades."
+        return "Llegeix les cerques recents de la persona, ja ordenades."
+    if fam == "cache":
+        key = e.key or ""
+        if key == "horari:versio":
+            return "Apunta la versió nova de l'horari." if cmd == "SET" else "Mira quina versió de l'horari de Renfe hi ha."
+        what, verb = (("els recorreguts de les línies", "són") if key.startswith("cache:map:")
+                      else ("aquesta cerca de trens", "és"))
+        if cmd == "SET":
+            return f"Guarda {what} a la memòria cau, perquè la propera vegada sigui instantani."
+        return f"Mira si {what} ja {verb} a la memòria cau, per no haver de preguntar a PostgreSQL."
+    if fam == "reminders:due":
+        if cmd == "ZADD":
+            return "Programa l'avís: la puntuació és l'hora en què s'ha d'enviar."
+        if cmd == "ZREM":
+            return "Treu l'avís de la llista de pendents."
+        return "Mira si ja toca enviar algun avís de la cartera."
+    if fam == "avisos":
+        if cmd in ("LPUSH", "RPUSH"):
+            return "Desa l'avís a la bústia de la persona, el més nou primer."
+        if cmd == "LTRIM":
+            return "Només en guarda els últims."
+        return "Llegeix els últims avisos de la persona."
+    if fam == "marks":
+        key = e.key or ""
+        if ":counted:" in key:
+            return "Comprova que aquesta cerca no s'hagi comptat ja (cada persona compta un cop cada 6 hores)."
+        if ":habituals:" in key:
+            return "Comprova que avui encara no s'hagin posat els seus trens habituals a la cartera."
+        return "Compta quants bitllets ha escanejat aquesta hora (n'hi ha un límit)."
     return e.text
 
 
@@ -217,23 +323,52 @@ def _command_line(item: Item) -> str:
     return line if len(line) <= 160 else line[:157] + "…"
 
 
-def _steps(items: list[Item]) -> list[dict]:
+def _steps(items: list[Item], aggregate: bool = False) -> list[dict]:
+    """Els passos d'una història. Els passos seguits que diuen el mateix es compten un sol cop
+    (×3); en un lot (aggregate) se sumen tots els iguals, encara que vagin intercalats."""
     steps: list[dict] = []
+    by_text: dict[str, dict] = {}
+    previous: dict | None = None     # el pas on ha anat l'ordre anterior
+    previous_key: str | None = None
+
+    def add_command(step: dict, item: Item) -> None:
+        if len(step["commands"]) < MAX_COMMANDS:
+            step["commands"].append(_command_line(item))
+        else:
+            step["more"] += 1
+
     for item in items:
         e = item.event
-        if e.command in ("EXPIRE", "PEXPIRE") and steps and steps[-1]["key"] == e.key and len(item.argv) > 2:
+        if e.command in ("EXPIRE", "PEXPIRE") and previous is not None and previous_key == e.key and len(item.argv) > 2:
             # La caducitat va amb el pas anterior: "Guarda... S'esborrarà sol d'aquí a 6 hores."
-            steps[-1]["text"] += f" S'esborrarà sol d'aquí a {_human_seconds(item.argv[2])}."
-            steps[-1]["commands"].append(_command_line(item))
+            suffix = f" S'esborrarà sol d'aquí a {_human_seconds(item.argv[2])}."
+            if not previous["suffix"]:
+                previous["suffix"] = suffix
+            add_command(previous, item)
             continue
         text = _plain(item)
-        if steps and steps[-1]["text"] == text:
-            steps[-1]["count"] += 1
-            steps[-1]["commands"].append(_command_line(item))
-            continue
-        steps.append({"text": text, "kind": e.kind, "family": e.family, "key": e.key, "count": 1,
-                      "commands": [_command_line(item)]})
-    return steps
+        step = by_text.get(text) if aggregate else (steps[-1] if steps and steps[-1]["base"] == text else None)
+        if step is None:
+            step = {"base": text, "suffix": "", "kind": e.kind, "family": e.family, "count": 0, "commands": [], "more": 0}
+            steps.append(step)
+            by_text[text] = step
+        step["count"] += 1
+        add_command(step, item)
+        previous, previous_key = step, e.key
+
+    if aggregate:
+        # En un lot: primer llegir de la cua, després la feina i al final confirmar-la (XACK)
+        order = {"XREADGROUP": 0, "XACK": 2}
+        steps.sort(key=lambda step: order.get(step["commands"][0].split(" ", 1)[0], 1))
+
+    result = []
+    for step in steps:
+        commands = step["commands"]
+        if step["more"]:
+            commands = commands + [f"… i {step['more']} ordres més com aquestes"]
+        result.append({"text": step["base"] + step["suffix"], "kind": step["kind"], "family": step["family"],
+                       "count": step["count"], "commands": commands})
+    return result
 
 
 # --- El títol: què ha passat ------------------------------------------------------------
@@ -253,16 +388,39 @@ _WHO = {
     "reputation": "Worker de reputació",
     "history": "Worker d'històric",
     "ingest": "Recol·lector de Renfe",
+    "horari": "Càrrega de l'horari",
     "notifier": "Worker d'avisos",
     "live": "Worker en directe",
+    "reminders": "Worker de recordatoris",
+    "habituals": "Job dels habituals",
     "redisinsight": "RedisInsight",
+    "altres": "Un altre programa",
 }
+
+WORKERS = frozenset(_WHO) - {"api", "redisinsight", "altres"}
+
+# Pantalles que el mòbil torna a carregar soles: si es repeteixen de seguida, s'amaguen
+_SCREENS = frozenset({"view", "map", "search", "ranking", "profile", "chart", "inbox"})
 
 _TRIP_IN_KEY = re.compile(r"^(?:train:|ts:delay:|trip:)([^:]+)")
 
 
 def _pairs(args: list[str]) -> dict[str, str]:
     return {args[i]: args[i + 1] for i in range(0, len(args) - 1, 2)}
+
+
+def _xadd_fields(argv: list[str]) -> dict[str, str]:
+    """Els camps d'un XADD: el que va després de l'id ("*")."""
+    start = argv.index("*") + 1 if "*" in argv else 3
+    return _pairs(argv[start:])
+
+
+def _json_field(raw: str, name: str) -> str | None:
+    try:
+        value = json.loads(raw).get(name)
+    except (ValueError, AttributeError):
+        return None
+    return value if isinstance(value, str) else None
 
 
 def _trip_of(items: list[Item]) -> str | None:
@@ -334,8 +492,76 @@ async def describe(items: list[Item], lookup: Lookup) -> dict:
         icon = "history"
         title = (f"S'apunta el retard del {await lookup.trip(trip_id)} a l'historial" if len(trips) == 1
                  else f"S'apunten els retards de {len(trips)} trens a l'historial")
+    elif client == "ingest" and by("XADD", "stream:feed"):
+        events = [_xadd_fields(i.argv) for i in by("XADD", "stream:feed")]
+        updates = [f for f in events if f.get("type") == "trip_update"]
+        running = len({f.get("trip_id") for f in updates if f.get("status") != "finalitzat"})
+        finished = sum(1 for f in updates if f.get("status") == "finalitzat")
+        alerts = sum(1 for f in events if f.get("type") == "alert")
+        icon, title = "data", f"Arriben les dades de Renfe: {running} trens en circulació"
+        extra = [f"{finished} {'ha' if finished == 1 else 'han'} acabat"] if finished else []
+        extra += [f"{alerts} avisos nous" if alerts > 1 else "1 avís nou"] if alerts else []
+        if extra:
+            title += ", " + " i ".join(extra)
     elif by("XADD", "stream:feed"):
         icon, title = "data", "Arriba una dada nova de Renfe"
+    elif client == "live" and by("HSET", "train"):
+        trains = {i.event.key for i in by("HSET", "train")}
+        icon = "map"
+        title = (f"El {await lookup.trip(trip_id)} es mou al mapa" if len(trains) == 1
+                 else f"El mapa es posa al dia: {len(trains)} trens amb el retard i la posició d'ara")
+    elif client == "notifier" and by("PUBLISH"):
+        trips = {i.event.key for i in by("PUBLISH")}
+        icon = "bell"
+        title = (f"Canvia el retard del {await lookup.trip(trip_id)}: s'avisa al moment qui el segueix"
+                 if len(trips) == 1 else
+                 f"Canvia el retard de {len(trips)} trens: s'avisa al moment qui els segueix")
+    elif client == "horari" and by("HSET", "search"):
+        stations = {i.event.key for i in by("HSET", "search")}
+        icon, title = "schedule", f"Es carrega l'horari nou de Renfe: {len(stations)} estacions a la cerca"
+    elif client == "reminders" and (by("LPUSH", "avisos") or by("PUBLISH")):
+        push = (by("LPUSH", "avisos") or by("PUBLISH"))[0]
+        user_id = (push.event.key or "").removeprefix("avisos:").removeprefix("user:").removesuffix(":avisos")
+        text = _json_field(push.argv[2], "title") if len(push.argv) > 2 else None
+        icon = "bell"
+        title = f"{await lookup.user(user_id)} rep un avís" + (f": «{text}»" if text else " del seu tren")
+    elif client == "habituals" and by("ZADD", "reminders:due"):
+        icon = "ticket"
+        title = f"El job dels habituals posa a la cartera els trens d'avui ({len(by('ZADD', 'reminders:due'))} avisos programats)"
+    elif client == "api" and by("ZADD", "reminders:due"):
+        icon, title = "ticket", "Algú guarda un tren a la cartera: es programa l'avís abans de sortir"
+    elif client == "api" and by("ZREM", "reminders:due"):
+        icon, title = "ticket", "Algú treu un tren de la cartera: s'anul·la l'avís"
+    elif client == "api" and any((i.event.key or "").startswith("cache:trips:") for i in by("GET", "cache")):
+        key = next(i.event.key for i in by("GET", "cache") if (i.event.key or "").startswith("cache:trips:"))
+        parts = key.split(":")  # cache:trips:{versió}:{origen}:{destí}:{dia}
+        icon = "search"
+        if len(parts) >= 6:
+            title = f"Algú busca trens de {await lookup.station(parts[3])} a {await lookup.station(parts[4])}"
+        else:
+            title = "Algú busca trens per a un trajecte"
+        stored = any((i.event.key or "").startswith("cache:trips:") for i in by("SET", "cache"))
+        title += (" (primer cop: es pregunta a PostgreSQL i es guarda)" if stored
+                  else " (la resposta ja era a la memòria cau)")
+    elif client == "api" and by("FT.SEARCH"):
+        icon, title = "search", "Algú escriu el nom d'una estació i Redis la troba a cada tecla"
+    elif client == "api" and by("FT.AGGREGATE"):
+        icon, title = "search", "Algú busca les estacions que té més a prop"
+    elif client == "api" and by("INCR", "marks"):
+        icon, title = "ticket", "Algú escaneja un bitllet amb la càmera"
+    elif client == "api" and by("LRANGE", "avisos"):
+        icon, title = "inbox", "Algú mira els seus avisos"
+    elif client == "api" and any(i.event.key == "stations:popular" for i in items if i.event.family == "searches"):
+        icon, title = "ranking", "Algú mira les estacions més buscades"
+    elif client == "api" and any(i.event.family == "searches" for i in items):
+        icon, title = "view", "Algú mira els trajectes que ha buscat fa poc"
+    elif client == "api" and (by("ZRANGE", "trains:geo") or by("ZCARD", "trains:geo")):
+        trains = len(by("HGETALL", "train")) or len(by("HMGET", "train"))
+        icon, title = "map", f"Un mòbil carrega el mapa: {trains} trens" if trains else "Un mòbil carrega el mapa"
+    elif client == "api" and any((i.event.key or "").startswith("cache:map:") for i in items):
+        icon, title = "map", "Un mòbil carrega les línies del mapa (ja eren a la memòria cau)"
+        if any((i.event.key or "").startswith("cache:map:") for i in by("SET", "cache")):
+            title = "Un mòbil carrega les línies del mapa (primer cop: es calculen i es guarden)"
     elif client == "api" and any(i.event.family in ("train", "trip-reports", "riders") for i in items):
         if trip_id and first.t - lookup.last_publish.get(trip_id, 0) < 1.5:
             # Just després d'un avís per Pub/Sub: són els mòbils que es posen al dia sols
@@ -351,11 +577,21 @@ async def describe(items: list[Item], lookup: Lookup) -> dict:
     elif client == "api" and by("TS.RANGE"):
         icon, title = "chart", f"Algú mira la puntualitat del {await lookup.trip(trip_id)}"
     elif by("SUBSCRIBE") or by("PSUBSCRIBE"):
-        icon, title = "connect", f"Un mòbil es connecta per rebre els avisos del {await lookup.trip(trip_id)} al moment"
+        channel = (by("SUBSCRIBE") or by("PSUBSCRIBE"))[0].event.key or ""
+        icon = "connect"
+        if channel == "trains:all":
+            title = "Un mòbil obre el mapa i es queda escoltant els trens en directe"
+        elif channel.endswith(":avisos"):
+            title = f"{await lookup.user(channel.split(':')[1])} obre l'app i es queda escoltant els seus avisos"
+        else:
+            title = f"Un mòbil es connecta per rebre els avisos del {await lookup.trip(trip_id)} al moment"
+    elif by("UNSUBSCRIBE") or by("PUNSUBSCRIBE"):
+        icon, title = "connect", "Un mòbil tanca una pantalla i deixa d'escoltar"
+        periodic = True
     elif by("SET", "heartbeat"):
         icon, title = "wait", "El recol·lector de Renfe avisa que està funcionant"
         periodic = True
-    elif all(i.event.quiet for i in items) or client in ("reputation", "history", "notifier", "live"):
+    elif all(i.event.quiet for i in items) or client in WORKERS:
         # Un worker que mira si té feina i no fa cap canvi
         icon, title = "wait", f"{_WHO.get(client, client)} mira si té feina pendent"
         periodic = True
@@ -365,14 +601,17 @@ async def describe(items: list[Item], lookup: Lookup) -> dict:
         if channel.startswith("trip:"):
             lookup.last_publish[channel.removeprefix("trip:")] = last.t
 
+    if title and icon in _SCREENS and lookup.repeated(client, title, first.t):
+        periodic = True  # la mateixa pantalla un altre cop al cap de pocs segons: s'actualitza sola
+
     return {
         "id": f"{first.t:.6f}-{client}",
         "t": first.t,
         "icon": icon,
         "who": _WHO.get(client, client),
         "client": client,
-        "title": title or f"{_WHO.get(client, client)} fa {len(items)} operacions a Redis",
-        "steps": [{k: v for k, v in s.items() if k != "key"} for s in _steps(items)],
+        "title": title or f"{_WHO.get(client, client)} fa {len(items)} {'ordre' if len(items) == 1 else 'ordres'} a Redis",
+        "steps": _steps(items, aggregate=client in BULK),
         "ms": round((last.t - first.t) * 1000, 2),
         "count": len(items),
         "quiet": periodic or all(i.event.quiet for i in items),

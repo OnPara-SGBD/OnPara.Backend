@@ -12,6 +12,11 @@ def test_parse_monitor_line_keeps_arguments_with_spaces_and_quotes():
     assert monitor.parse_monitor_line("OK") is None
 
 
+def test_parse_monitor_line_turns_escaped_bytes_back_into_text():
+    line = '1.5 [0 172.18.0.9:1] "HSET" "station:79404" "name" "Ma\\xc3\\xa7anet-Massanes" "x" "a\\\\b"'
+    assert monitor.parse_monitor_line(line)[2] == ["HSET", "station:79404", "name", "Maçanet-Massanes", "x", "a\\b"]
+
+
 def test_classify_explains_each_structure():
     e = monitor.classify(1.0, "reputation", ["ZADD", "rep:ranking", "0.83", "21"])
     assert (e.family, e.kind, e.bloc, e.write, e.quiet) == ("rep:ranking", "zset", 4, True, False)

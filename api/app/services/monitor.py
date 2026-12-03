@@ -2,8 +2,9 @@
 
 La pantalla /admin/redis de l'app ensenya cada ordre que rep Redis, qui l'ha enviada, a quina
 estructura va i per què. Funciona amb l'ordre MONITOR de Redis, que retorna una línia per cada
-ordre que s'executa. MONITOR alenteix Redis, per això només està activa mentre algun
-administrador té la pantalla oberta.
+ordre que s'executa. MONITOR alenteix Redis, per això només està activa mentre algú té la
+pantalla oberta. La poden obrir els administradors i el compte de demo (can_watch), perquè
+a la presentació es pugui ensenyar amb el botó "Prova-la amb el compte de demo".
 
 Aquí hi ha: com es llegeix i s'explica cada ordre (classify), les xifres de cada estructura
 (overview) i la comparació amb PostgreSQL (compare).
@@ -26,12 +27,22 @@ from redis.asyncio import Redis
 SERVICES = {
     "api": "API",
     "ingest": "Recol·lector",
+    "horari": "Càrrega de l'horari",
+    "live": "Worker en directe",
+    "notifier": "Worker d'avisos",
     "history": "Worker d'històric",
     "reputation": "Worker de reputació",
-    "notifier": "Worker d'avisos",
-    "live": "Worker en directe",
+    "reminders": "Worker de recordatoris",
+    "habituals": "Job dels habituals",
     "redisinsight": "RedisInsight",
 }
+
+# Qui pot obrir la pantalla: els administradors i el compte de demo de la presentació
+DEMO_USERNAME = "demo"
+
+
+def can_watch(role: str, username: str) -> bool:
+    return role == "admin" or username == DEMO_USERNAME
 
 
 def resolve_services() -> dict[str, str]:
@@ -52,13 +63,32 @@ _LINE = re.compile(r'^(\d+\.\d+) \[(\d+) ([^\]]+)\] (.*)$', re.S)
 _ARG = re.compile(r'"((?:[^"\\]|\\.)*)"', re.S)
 
 
+# MONITOR escriu les cometes com \" i cada byte que no és ASCII imprimible com \xHH: "Sant Celoni"
+# surt bé, però "Maçanet" surt com "Ma\xc3\xa7anet". Es tornen a convertir en text.
+_ESCAPE = re.compile(r'\\(x[0-9a-fA-F]{2}|.)', re.S)
+_SIMPLE = {"n": "\n", "r": "\r", "t": "\t", "a": "\a", "b": "\b"}
+
+
+def _unescape(raw: str) -> str:
+    if "\\" not in raw:
+        return raw
+    out, pos = bytearray(), 0
+    for match in _ESCAPE.finditer(raw):
+        out += raw[pos:match.start()].encode()
+        code = match.group(1)
+        out += bytes([int(code[1:], 16)]) if len(code) == 3 else _SIMPLE.get(code, code).encode()
+        pos = match.end()
+    out += raw[pos:].encode()
+    return out.decode("utf-8", errors="replace")
+
+
 def parse_monitor_line(line: str) -> tuple[float, str, list[str]] | None:
     """(hora, adreça "ip:port", [ordre, arguments...]) o None si no s'entén."""
     match = _LINE.match(line)
     if not match:
         return None
     when, _db, client, rest = match.groups()
-    args = [a.replace('\\"', '"').replace("\\\\", "\\") for a in _ARG.findall(rest)]
+    args = [_unescape(a) for a in _ARG.findall(rest)]
     return (float(when), client, args) if args else None
 
 
@@ -67,7 +97,7 @@ def parse_monitor_line(line: str) -> tuple[float, str, list[str]] | None:
 @dataclass(frozen=True)
 class Family:
     id: str          # el mateix id que la rajola de la pantalla
-    kind: str        # stream, hash, zset, set, geo, ts, pubsub, string, search
+    kind: str        # stream, hash, zset, set, geo, ts, pubsub, string, search, list
     bloc: int | None
 
 
@@ -84,7 +114,13 @@ _FAMILIES: list[tuple[re.Pattern[str], Family]] = [
     (re.compile(r"^rep:pending$"), Family("rep:pending", "zset", 4)),
     (re.compile(r"^ts:delay:.+$"), Family("ts", "ts", 4)),
     (re.compile(r"^ingest:heartbeat$"), Family("heartbeat", "string", 1)),
-    (re.compile(r"^(idx:|stations)"), Family("search", "search", 2)),
+    (re.compile(r"^(trains:seen|alerts:seen)"), Family("seen", "set", 1)),
+    (re.compile(r"^(idx:stations|station:)"), Family("search", "search", 2)),
+    (re.compile(r"^(stations:popular|user:[^:]+:searches)$"), Family("searches", "zset", 2)),
+    (re.compile(r"^(cache:|horari:versio$)"), Family("cache", "string", 2)),
+    (re.compile(r"^reminders:due$"), Family("reminders:due", "zset", 2)),
+    (re.compile(r"^avisos:[^:]+$"), Family("avisos", "list", 2)),
+    (re.compile(r"^user:[^:]+:(counted|habituals|scans)"), Family("marks", "string", 2)),
 ]
 _PUBSUB = Family("pubsub", "pubsub", 3)
 _SERIES = Family("ts", "ts", 4)
@@ -101,8 +137,12 @@ _WRITES = {
     "SET", "SETEX", "DEL", "UNLINK", "EXPIRE", "PEXPIRE", "INCR", "INCRBY", "DECR", "HSET", "HSETEX",
     "HINCRBY", "HDEL", "ZADD", "ZREM", "ZINCRBY", "ZREMRANGEBYSCORE", "SADD", "SREM", "XADD", "XACK",
     "XGROUP", "XTRIM", "XDEL", "GEOADD", "TS.ADD", "TS.MADD", "TS.CREATE", "PUBLISH", "JSON.SET",
-    "FT.CREATE", "HMSET", "SETNX", "ZUNIONSTORE", "EXPIREAT",
+    "FT.CREATE", "HMSET", "SETNX", "ZUNIONSTORE", "EXPIREAT", "RENAME", "LPUSH", "RPUSH", "LTRIM",
+    "SDIFFSTORE", "ZREMRANGEBYRANK", "FT.DROPINDEX",
 }
+
+# Ordres per escoltar un canal: van a la rajola de Pub/Sub encara que el canal no sigui una clau
+_LISTEN = {"SUBSCRIBE", "PSUBSCRIBE", "UNSUBSCRIBE", "PUNSUBSCRIBE"}
 
 # Explicacions per (ordre, estructura). {who}: qui l'envia; {n}: un número de l'ordre.
 _TEXTS: dict[tuple[str, str | None], str] = {
@@ -143,6 +183,25 @@ _TEXTS: dict[tuple[str, str | None], str] = {
     ("TS.MRANGE", "ts"): "Llegeix l'històric de tots els trens alhora, filtrant per etiqueta.",
     ("SET", "heartbeat"): "El recol·lector avisa que està viu (caduca sol en 90 s).",
     ("PUBLISH", "pubsub"): "Avisa en directe tots els mòbils que escolten {key}.",
+    ("SUBSCRIBE", "pubsub"): "Un mòbil es queda escoltant el canal {key}.",
+    ("SADD", "seen"): "Apunta un tren o un avís de Renfe com a vist (un Set no el repeteix).",
+    ("SDIFF", "seen"): "Compara els trens d'ara amb els de la volta anterior: els que falten han acabat.",
+    ("RENAME", "seen"): "Substitueix els trens de la volta anterior pels d'ara.",
+    ("FT.SEARCH", "search"): "Cerca d'estacions pel nom, encara que estigui mal escrit.",
+    ("FT.AGGREGATE", "search"): "Estacions a prop d'un punt, ordenades per distància.",
+    ("HSET", "search"): "Desa la fitxa d'una estació (la indexa Redis Search).",
+    ("ZINCRBY", "searches"): "Suma un punt a l'estació al rànquing de les més buscades.",
+    ("ZADD", "searches"): "Desa el trajecte a les cerques recents de l'usuari.",
+    ("GET", "cache"): "Mira si la resposta ja és a la memòria cau.",
+    ("SET", "cache"): "Desa la resposta a la memòria cau, amb caducitat.",
+    ("ZADD", "reminders:due"): "Programa un avís: la puntuació és l'hora en què s'ha d'enviar.",
+    ("ZRANGEBYSCORE", "reminders:due"): "El worker mira quins avisos ja toca enviar.",
+    ("ZREM", "reminders:due"): "Treu l'avís de la cua: ja s'ha enviat.",
+    ("LPUSH", "avisos"): "Desa l'avís a la bústia de l'usuari.",
+    ("LTRIM", "avisos"): "Només guarda els últims avisos.",
+    ("LRANGE", "avisos"): "Llegeix els últims avisos de l'usuari.",
+    ("SET", "marks"): "Posa una marca que caduca sola.",
+    ("INCR", "marks"): "Compta els bitllets escanejats aquesta hora.",
 }
 
 _GENERIC = {
@@ -160,6 +219,8 @@ _GENERIC = {
     "PUBLISH": "Envia un missatge a tothom que escolta el canal.", "SUBSCRIBE": "Comença a escoltar un canal.",
     "TS.ADD": "Afegeix una mostra a una Time Series.", "TS.RANGE": "Llegeix un interval d'una Time Series.",
     "FT.SEARCH": "Cerca de text dins de Redis.", "EXISTS": "Mira si la clau existeix.",
+    "LPUSH": "Afegeix al principi d'una List.", "LRANGE": "Llegeix un tros d'una List.",
+    "LTRIM": "Retalla una List.", "RENAME": "Canvia el nom d'una clau.",
 }
 
 
@@ -191,7 +252,7 @@ def _key_of(command: str, args: list[str]) -> str | None:
 
 
 def _family_of(command: str, key: str | None) -> Family | None:
-    if command == "PUBLISH":
+    if command == "PUBLISH" or command in _LISTEN:
         return _PUBSUB
     if command == "TS.MRANGE":
         return _SERIES
@@ -222,7 +283,8 @@ def classify(when: float, client: str, argv: list[str]) -> RedisEvent | None:
 
     quiet = (
         (command == "XREADGROUP")
-        or (command in ("ZRANGE", "ZRANGEBYSCORE") and family is not None and family.id == "rep:pending")
+        or (command in ("ZRANGE", "ZRANGEBYSCORE") and family is not None
+            and family.id in ("rep:pending", "reminders:due"))
         or (family is not None and family.id == "heartbeat")
     )
     shown = args[1:] if args and key == args[0] else args
@@ -303,8 +365,18 @@ async def overview(r: Redis, usernames) -> dict:
             continue
 
     channels = await r.pubsub_channels("trip:*")
-    all_channels = list(channels) + ["trains:all"]
+    all_channels = list(channels) + list(await r.pubsub_channels("user:*:avisos")) + ["trains:all"]
     numsub = await r.pubsub_numsub(*all_channels) if all_channels else []
+
+    # Blocs 1 i 2: horari, cerques, memòria cau, cartera i avisos
+    stations, _ = await _count_keys(r, "station:*", limit=5000)
+    cached_trips, _ = await _count_keys(r, "cache:trips:*")
+    recent_searches, _ = await _count_keys(r, "user:*:searches")
+    inboxes, _ = await _count_keys(r, "avisos:*")
+    marks = 0
+    for pattern in ("user:*:counted:*", "user:*:habituals:*", "user:*:scans"):
+        marks += (await _count_keys(r, pattern))[0]
+    reminder_first = await r.zrange("reminders:due", 0, 0, withscores=True)
 
     return {
         "redis": {
@@ -332,6 +404,21 @@ async def overview(r: Redis, usernames) -> dict:
         "reports": {"incidents": incidents, "trip_lists": trip_reports, "riders": riders, "ratelimits": ratelimits},
         "series": {"count": len(series_keys), "samples": samples},
         "pubsub": {"channels": len(channels), "listeners": sum(n for _, n in numsub)},
+        "seen": {"trains": await r.scard("trains:seen"), "alerts": await r.scard("alerts:seen")},
+        "heartbeat": {"ttl": max(await r.ttl("ingest:heartbeat"), 0) or None},
+        "trips": {
+            "stations": stations,
+            "popular": await r.zcard("stations:popular"),
+            "recent_searches": recent_searches,
+            "cached": cached_trips,
+            "version": ((await r.get("horari:versio")) or "")[:12] or None,
+            "reminders": await r.zcard("reminders:due"),
+            "reminders_next_in_s": (
+                round(reminder_first[0][1] / 1000 - time.time()) if reminder_first else None
+            ),
+            "inboxes": inboxes,
+            "marks": marks,
+        },
     }
 
 

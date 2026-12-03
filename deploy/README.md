@@ -157,7 +157,7 @@ ssh -i .\onpara-demo_key.pem -L 5540:localhost:5540 onpara@onpara-demo.spaincent
 
 I obre http://localhost:5540 al navegador del portàtil. pgAdmin funciona igual amb `pgadmin` i el port 5050.
 
-**"Sota el capó"** (cada ordre de Redis en directe): entra a la web com a `admin` i ves a `/admin/redis`.
+**"Sota el capó"** (cada ordre de Redis en directe): entra a la web com a `admin` o amb el botó del compte de demo i ves a Perfil → *Sota el capó* (`/admin/redis`).
 
 ## Seguretat: què s'ha fet i per què
 

@@ -130,13 +130,13 @@ Per activar-ho cal un Client ID (és públic, no és cap secret):
 
 ## Sota el capó: Redis en directe per a la demo
 
-Pantalla `/admin/redis` de l'app (Perfil → *Sota el capó*, entrant com a `admin`). És per projectar-la mentre algú fa servir l'app al mòbil:
+Pantalla `/admin/redis` de l'app (Perfil → *Sota el capó*, entrant com a `admin` o amb el botó del compte de demo). És per projectar-la mentre algú fa servir l'app al mòbil:
 
 - **El mapa**: qui parla amb Redis (API, recol·lector, workers) i una rajola per cada estructura de `db/redis/KEYS.md`, amb el tipus, el bloc i xifres en directe. Cada ordre encén la rajola i fa viatjar un punt des de qui l'envia. Tocant una rajola s'explica per què es fa servir aquella estructura.
-- **Ordres en directe**: cada ordre que rep Redis, qui l'ha enviada i què vol dir, en català.
+- **Què està passant**: les ordres agrupades en el que ha passat a l'app («jordi avisa que el R11 va 8 min tard», «Algú busca trens de Girona a Sants»), amb els passos explicats sense paraules tècniques. Cada 30 s hi surt també la volta de Renfe i el que en fa cada worker («El mapa es posa al dia: 118 trens»). Si s'atura un worker, la rajola del stream diu quants missatges té per llegir, i en tornar els recupera.
 - **Per què Redis**: la mateixa pregunta del rànquing a Redis i a PostgreSQL amb 10.000, 100.000 o 300.000 usuaris inventats (`capo:bench` i la taula `capo_bench`, que s'esborren en acabar).
 
-Per dins: el WebSocket `/ws/redis` (només administradors) fa servir l'ordre `MONITOR` de Redis, que retorna cada ordre que s'executa. `MONITOR` alenteix Redis, per això només funciona mentre la pantalla està oberta. Per veure els reports comprovats en segons i no en minuts, posa `REPUTATION_VERIFY_AFTER_S=15` i `REPUTATION_VOTES_WINDOW_S=40` al `.env`.
+Per dins: el WebSocket `/ws/redis` (administradors i compte de demo) fa servir l'ordre `MONITOR` de Redis, que retorna cada ordre que s'executa. `MONITOR` alenteix Redis, per això només funciona mentre la pantalla està oberta. Per veure els reports comprovats en segons i no en minuts, posa `REPUTATION_VERIFY_AFTER_S=15` i `REPUTATION_VOTES_WINDOW_S=40` al `.env`.
 
 ## Mirar les bases de dades
 

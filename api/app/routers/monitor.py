@@ -1,4 +1,4 @@
-"""Bloc 4 · "Sota el capó": WebSocket /ws/redis, només per a administradors.
+"""Bloc 4 · "Sota el capó": WebSocket /ws/redis, per als administradors i el compte de demo.
 
 Envia a la pantalla /admin/redis de l'app:
 - {"type": "hello", "services": {...}}         qui és qui (servei de docker-compose -> nom)
@@ -58,7 +58,7 @@ async def redis_monitor_ws(websocket: WebSocket, token: str = "") -> None:
     except (usuaris_service.InvalidToken, usuaris_service.BlockedUser):
         await websocket.close(code=4401)
         return
-    if user.role != "admin":
+    if not monitor.can_watch(user.role, user.username):
         await websocket.close(code=4403)
         return
     await websocket.accept()
@@ -77,7 +77,10 @@ async def redis_monitor_ws(websocket: WebSocket, token: str = "") -> None:
     async def report_author(report_id: str) -> str | None:
         return await side.hget(f"incident:{report_id}", "alias") or await _report_author_pg(report_id)
 
-    lookup = Lookup(usuaris_repo.get_trips_info, _usernames, report_author)
+    async def station_name(stop_id: str) -> str | None:
+        return await side.hget(f"station:{stop_id}", "name")
+
+    lookup = Lookup(usuaris_repo.get_trips_info, _usernames, report_author, station_name)
     dropped = 0
     comparing = asyncio.Lock()
 

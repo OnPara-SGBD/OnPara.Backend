@@ -131,3 +131,107 @@ def test_worker_rechecking_a_pending_report_is_quiet():
 
     new = _story("reputation", ["ZADD", "rep:pending", "NX", "1795169237136", "504"])
     assert new["title"] == "Un report nou queda pendent de comprovar" and not new["quiet"]
+
+
+# --- Blocs 1 i 2: els lots de Renfe i les pantalles de trajectes ------------------------
+
+def _feed(trip, status="en_curs"):
+    return ["XADD", "stream:feed", "MAXLEN", "~", "100000", "*", "type", "trip_update", "trip_id", trip,
+            "route", "R11", "status", status, "delay_s", "60", "ts", "2026-12-03T08:00:00Z"]
+
+
+def test_a_renfe_round_is_one_story_with_the_trains_counted():
+    builder = StoryBuilder()
+    commands = [_feed(f"5136J{n}R11") for n in range(70)] + [
+        _feed("5136J99R11", status="finalitzat"),
+        ["XADD", "stream:feed", "*", "type", "alert", "trip_id", "5136J1R11", "alert_id", "AVISO_1", "text", "Obres"],
+        ["SET", "ingest:heartbeat", "2026-12-03T08:00:00Z", "EX", "90"],
+    ]
+    for item in _items("ingest", *commands, start=50.0):
+        builder.add(item.event, item.argv)
+    ready = builder.take_ready(now=60)
+    assert len(ready) == 1                                   # més de 60 ordres, però és un sol lot
+    story = asyncio.run(describe(ready[0], Lookup(_trips, _users, _author)))
+    assert story["title"] == "Arriben les dades de Renfe: 70 trens en circulació, 1 ha acabat i 1 avís nou"
+    assert not story["quiet"]
+    step = story["steps"][0]
+    assert step["count"] == 72 and len(step["commands"]) == 9
+    assert step["commands"][-1] == "… i 64 ordres més com aquestes"
+
+
+def test_the_live_worker_batch_sums_the_steps_and_does_not_split_on_publish():
+    builder = StoryBuilder()
+    commands = []
+    for trip in ("5136J1R11", "5136J2R11", "5136J3R11"):
+        commands += [["HGETALL", f"train:{trip}"], ["HSET", f"train:{trip}", "delay_s", "60"],
+                     ["EXPIRE", f"train:{trip}", "7200"], ["GEOADD", "trains:geo", "2.1", "41.3", trip],
+                     ["PUBLISH", "trains:all", "{}"], ["XACK", "stream:feed", "live", "1-0"]]
+    for item in _items("live", *commands, start=70.0):
+        builder.add(item.event, item.argv)
+    ready = builder.take_ready(now=80)
+    assert len(ready) == 1
+    story = asyncio.run(describe(ready[0], Lookup(_trips, _users, _author)))
+    assert story["title"] == "El mapa es posa al dia: 3 trens amb el retard i la posició d'ara"
+    assert story["icon"] == "map" and not story["quiet"]
+    assert [s["count"] for s in story["steps"]] == [3, 3, 3, 3, 3]
+    assert story["steps"][1]["text"].endswith("S'esborrarà sol d'aquí a 2 hores.")
+    assert story["steps"][3]["text"] == "Avisa a l'instant tots els mòbils que tenen el mapa obert."
+
+
+def test_notifier_and_reminders():
+    notice = _story("notifier", ["HGETALL", "train:demo-R11-0905"], ["PUBLISH", "trip:demo-R11-0905", "{}"])
+    assert notice["title"] == "Canvia el retard del R11 de les 09:05: s'avisa al moment qui el segueix"
+
+    aviso = '{"title": "El teu tren surt d\'aquí 15 min"}'
+    reminder = _story("reminders", ["ZRANGEBYSCORE", "reminders:due", "-inf", "1"], ["ZREM", "reminders:due", "5"],
+                      ["LPUSH", "avisos:46", aviso], ["LTRIM", "avisos:46", "0", "19"],
+                      ["PUBLISH", "user:46:avisos", aviso])
+    assert reminder["title"] == "jordi rep un avís: «El teu tren surt d'aquí 15 min»"
+    assert not reminder["quiet"]
+
+    waiting = _story("reminders", ["ZRANGEBYSCORE", "reminders:due", "-inf", "1", "LIMIT", "0", "50"])
+    assert waiting["quiet"] and waiting["icon"] == "wait"
+
+
+def test_searching_trains_says_if_the_answer_was_in_the_cache():
+    async def stations(stop_id):
+        return {"79300": "Girona", "71801": "Barcelona-Sants"}.get(stop_id)
+
+    key = "cache:trips:abc123:79300:71801:2026-12-03"
+    miss = [["GET", "horari:versio"], ["GET", key], ["SET", key, "[]", "EX", "21600"],
+            ["ZADD", "user:46:searches", "1", "79300>71801"]]
+    hit = [["GET", "horari:versio"], ["GET", key], ["ZADD", "user:46:searches", "2", "79300>71801"]]
+    lookup = Lookup(_trips, _users, _author, stations)
+    first = asyncio.run(describe(_items("api", *miss), lookup))
+    assert first["title"] == "Algú busca trens de Girona a Barcelona-Sants (primer cop: es pregunta a PostgreSQL i es guarda)"
+    again = asyncio.run(describe(_items("api", *hit, start=200.0), lookup))
+    assert again["title"] == "Algú busca trens de Girona a Barcelona-Sants (la resposta ja era a la memòria cau)"
+    assert not again["quiet"]
+
+
+def test_a_screen_that_reloads_by_itself_is_quiet():
+    lookup = Lookup(_trips, _users, _author)
+    commands = [["ZRANGE", "trains:geo", "0", "-1"], ["HGETALL", "train:a"], ["HGETALL", "train:b"]]
+    first = asyncio.run(describe(_items("api", *commands, start=300.0), lookup))
+    assert first["title"] == "Un mòbil carrega el mapa: 2 trens" and not first["quiet"]
+    again = asyncio.run(describe(_items("api", *commands, start=360.0), lookup))   # refetch cada 60 s
+    assert again["quiet"]
+    later = asyncio.run(describe(_items("api", *commands, start=600.0), lookup))
+    assert not later["quiet"]
+
+
+def test_new_keys_light_up_their_tiles():
+    assert monitor.classify(1, "api", ["SUBSCRIBE", "trains:all"]).family == "pubsub"
+    assert monitor.classify(1, "horari", ["HSET", "station:79300", "name", "Girona"]).family == "search"
+    assert monitor.classify(1, "api", ["ZINCRBY", "stations:popular", "1", "79300"]).family == "searches"
+    assert monitor.classify(1, "api", ["SET", "cache:map:lines:abc", "{}"]).family == "cache"
+    assert monitor.classify(1, "ingest", ["SDIFF", "trains:seen", "trains:seen:nova"]).family == "seen"
+    assert monitor.classify(1, "reminders", ["LPUSH", "avisos:4", "{}"]).kind == "list"
+    assert monitor.classify(1, "api", ["SET", "user:4:counted:a>b", "1", "NX"]).family == "marks"
+    assert monitor.classify(1, "reminders", ["ZRANGEBYSCORE", "reminders:due", "-inf", "1"]).quiet
+
+
+def test_who_can_open_the_screen():
+    assert monitor.can_watch("admin", "admin")
+    assert monitor.can_watch("viatger", "demo")
+    assert not monitor.can_watch("viatger", "jordi")
