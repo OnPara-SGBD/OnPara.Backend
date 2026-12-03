@@ -13,8 +13,10 @@ POLL_SECONDS = int(os.getenv("POLL_SECONDS", "30"))
 RENFE_TRIP_UPDATES_URL = os.getenv("RENFE_TRIP_UPDATES_URL", "https://gtfsrt.renfe.com/trip_updates.pb")
 RENFE_VEHICLE_POSITIONS_URL = os.getenv("RENFE_VEHICLE_POSITIONS_URL", "https://gtfsrt.renfe.com/vehicle_positions.pb")
 RENFE_ALERTS_URL = os.getenv("RENFE_ALERTS_URL", "https://gtfsrt.renfe.com/alerts.pb")
-# Els trens de Rodalies de Catalunya: trip_id "5135X25601R1" (el mateix que l'horari estàtic)
-RODALIES_TRIP_PREFIX = os.getenv("RODALIES_TRIP_PREFIX", "5135X")
+# Els trens de Rodalies de Catalunya: trip_id "5136J25601R1" (el mateix que l'horari estàtic).
+# "51" és Rodalies de Catalunya; els 3 caràcters següents ("35X", "36J"...) són la versió de
+# l'horari i canvien quan Renfe en publica un de nou, per això només es mira el "51".
+RODALIES_TRIP_PREFIX = os.getenv("RODALIES_TRIP_PREFIX", "51")
 
 # Horari oficial de Renfe (GTFS estàtic de Cercanías, tot Espanya). El renoven cada dia.
 GTFS_URL = os.getenv("GTFS_URL", "https://ssl.renfe.com/ftransit/Fichero_CER_FOMENTO/fomento_transit.zip")

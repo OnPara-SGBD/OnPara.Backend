@@ -45,7 +45,8 @@ ALERTS_SEEN_TTL = 24 * 3600
 HEARTBEAT_KEY = "ingest:heartbeat"
 NO_STOP = "00000"                   # Renfe fa servir aquest stop_id quan no sap la parada
 
-_TRIP_ROUTE = re.compile(r"^\d+X\d+([A-Z]\w*)$")    # "5135X25601R1" -> "R1"
+# "5136J25601R1" -> "R1". La lletra del mig ("X", "J"...) canvia amb cada versió de l'horari.
+_TRIP_ROUTE = re.compile(r"^\d{4}[A-Z]\d+([A-Z]\w*)$")
 _ALERT_ROUTE = re.compile(r"^\d+T\d+([A-Z]\w*)$")   # "51T0185R4"    -> "R4"
 
 

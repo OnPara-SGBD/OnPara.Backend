@@ -50,6 +50,8 @@ def positions(*items):
 
 def test_routes_from_renfe_ids():
     assert route_of_trip("5135X25601R1") == "R1"
+    assert route_of_trip("5136J15854R11") == "R11"   # horari nou: la versió canvia de 35X a 36J
+    assert route_of_trip("5136J28280R2S") == "R2S"
     assert route_of_trip("5135X33518RL4") == "RL4"
     assert route_of_trip("5135X12345R2N") == "R2N"
     assert route_of_alert("51T0185R4") == "R4"
@@ -170,3 +172,13 @@ def test_replace_seen_finds_the_trains_that_left():
     assert r.sets["trains:seen"] == {"B", "C"}
     assert replace_seen(r, set()) == {"B", "C"}      # de nit no en queda cap
     assert "trains:seen" not in r.sets
+
+
+def test_a_new_timetable_version_is_still_rodalies():
+    """Renfe canvia "5135X" per "5136J" quan publica horari nou: han de continuar entrant."""
+    trains = build_trains(
+        trip_updates(("5136J15854R11", 300, "79300", False), ("1036J12345C5", 0, "18000", False)),
+        positions(("5136J15854R11", 41.9794, 2.8170, "79300", "STOPPED_AT")),
+    )
+    assert list(trains) == ["5136J15854R11"]
+    assert trains["5136J15854R11"].route == "R11"

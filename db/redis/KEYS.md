@@ -77,7 +77,7 @@ Membre `trip_id`, amb la posició del tren. Serveix per al mapa i per comprovar 
 | `text` | `Obres entre Sils i Maçanet` | Només a `alert` (en català si Renfe el dona) |
 | `ts` | `2026-11-03T07:45:20Z` | Hora de la dada de Renfe |
 
-El recol·lector llegeix Renfe cada 30 s i hi escriu, per cada tren de Rodalies (`trip_id` que comença per `5135X`), un `trip_update` i, si en té la posició, un `vehicle_position`. Cada avís nou de les línies de Catalunya s'hi escriu un sol cop, un per línia.
+El recol·lector llegeix Renfe cada 30 s i hi escriu, per cada tren de Rodalies (`trip_id` que comença per `51`; els tres caràcters següents, com `36J`, són la versió de l'horari i canvien quan Renfe en publica un de nou), un `trip_update` i, si en té la posició, un `vehicle_position`. Cada avís nou de les línies de Catalunya s'hi escriu un sol cop, un per línia.
 
 Els consumer groups que el llegeixen: `live` (bloc 1), `notifier` (bloc 3) i `history` (bloc 4).
 
