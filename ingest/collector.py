@@ -92,14 +92,13 @@ class Train:
 
     @property
     def next_stop_id(self) -> str | None:
-        """La propera parada.
+        """La propera parada: la del retard (trip_updates).
 
-        Mirant el feed real (2026-12-02): la parada de la posició és on és el tren o on va,
-        i la del retard és normalment la següent. Si el tren va cap a una parada, aquesta
-        és la propera; si hi és aturat, la propera és la del retard.
+        Comprovat amb l'horari el 2026-12-03 (123 trens de 123): la parada de la posició
+        (vehicle_positions) és sempre l'última estació per on ha passat el tren, sigui
+        STOPPED_AT, INCOMING_AT o IN_TRANSIT_TO, i la del retard és la següent de l'horari.
+        Només si no hi ha retard es fa servir la de la posició.
         """
-        if self.position_stop_id and self.current_status != "STOPPED_AT":
-            return self.position_stop_id
         return self.stop_id or self.position_stop_id
 
 

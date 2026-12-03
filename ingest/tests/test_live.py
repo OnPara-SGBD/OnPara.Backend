@@ -61,6 +61,7 @@ class FakeRedis:
 
 def setup_function():
     live._station_names.clear()
+    live._station_locs.clear()
 
 
 def test_trip_update_writes_the_hash_with_station_name():
@@ -117,3 +118,53 @@ def test_ignores_alerts_and_old_events():
     assert handle_event(r, {"type": "trip_update", "trip_id": "5135X1R4", "status": "en_curs",
                             "delay_s": "60", "ts": now_iso(minutes_ago=30)}) is False
     assert r.hashes == {} and r.published == []
+
+
+# --- Cap on va el tren (la fletxa del mapa) ---------------------------------------------------
+
+def test_bearing_points_to_the_four_directions():
+    assert live.bearing((41.0, 2.0), (41.1, 2.0)) == 0      # nord
+    assert live.bearing((41.0, 2.0), (41.0, 2.1)) == 90     # est
+    assert live.bearing((41.0, 2.0), (40.9, 2.0)) == 180    # sud
+    assert live.bearing((41.0, 2.0), (41.0, 1.9)) == 270    # oest
+
+
+def position(lat: str, lon: str, current_status: str = "IN_TRANSIT_TO") -> dict[str, str]:
+    return {"type": "vehicle_position", "trip_id": "T1", "route": "R1", "lat": lat, "lon": lon,
+            "status": "en_curs", "current_status": current_status, "ts": now_iso()}
+
+
+def test_heading_points_to_the_next_stop():
+    r = FakeRedis()
+    r.hashes["station:79606"] = {"name": "Blanes", "loc": "2.7692697,41.6736157"}  # "lon,lat"
+    r.hashes["train:T1"] = {"next_stop_id": "79606"}
+    handle_event(r, position("41.60", "2.70"))                # al sud-oest de Blanes
+    train = r.hashes["train:T1"]
+    assert 30 < int(train["heading"]) < 60                     # cap al nord-est
+    assert train["stop_status"] == "en_cami"
+    assert r.published[-1][1]["train"]["heading"] == train["heading"]
+
+
+def test_near_the_stop_heading_follows_the_movement():
+    r = FakeRedis()
+    r.hashes["station:S"] = {"name": "S", "loc": "2.0,41.0"}
+    r.hashes["train:T1"] = {"next_stop_id": "S", "lat": "41.0", "lon": "1.995"}  # a uns 400 m a l'oest
+    handle_event(r, position("41.0", "1.999", "INCOMING_AT"))  # ara a 80 m: no es mira la parada
+    assert r.hashes["train:T1"]["heading"] == "90"             # s'ha mogut cap a l'est
+    assert r.hashes["train:T1"]["stop_status"] == "arribant"
+
+
+def test_real_movement_wins_over_the_straight_line_to_the_stop():
+    r = FakeRedis()
+    r.hashes["station:N"] = {"name": "N", "loc": "2.0,41.1"}      # la parada, al nord
+    r.hashes["train:T1"] = {"next_stop_id": "N", "lat": "41.0", "lon": "2.0"}
+    handle_event(r, position("41.0", "2.01"))                    # però ha anat 840 m cap a l'est (corba)
+    assert r.hashes["train:T1"]["heading"] == "90"
+
+
+def test_a_stopped_train_keeps_its_heading():
+    r = FakeRedis()
+    r.hashes["train:T1"] = {"lat": "41.0", "lon": "2.0", "heading": "135"}
+    handle_event(r, position("41.0001", "2.0", "STOPPED_AT"))  # 11 m: el GPS balla, no s'ha mogut
+    assert r.hashes["train:T1"]["heading"] == "135"
+    assert r.hashes["train:T1"]["stop_status"] == "aturat"

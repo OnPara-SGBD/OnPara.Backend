@@ -53,6 +53,8 @@ Totes les claus que fa servir OnPara, qui les escriu i quins camps tenen. Això 
 | `next_stop_id` | `demo-caldes` | Propera parada (`stations.stop_id`) |
 | `next_stop_name` | `Caldes de Malavella` | Nom de la propera parada, per no haver de consultar PostgreSQL |
 | `lat`, `lon` | `41.8650`, `2.8120` | Última posició coneguda |
+| `heading` | `215` | Cap on va, en graus (0 = nord, 90 = est). El calcula `live`: cap a la propera parada si és a més de 300 m; si no, cap on s'ha mogut des de la posició anterior |
+| `stop_status` | `aturat` | El `current_status` de Renfe: `aturat` (STOPPED_AT), `arribant` (INCOMING_AT) o `en_cami` (IN_TRANSIT_TO). La parada de la posició de Renfe és sempre l'última per on ha passat; la propera és la del retard |
 | `speed_kmh` | `86` | Velocitat, si Renfe la dona (si no, camp absent) |
 | `updated_at` | `2026-11-03T07:45:20Z` | Quan va arribar la dada de Renfe (RF-15: "fa 20 s") |
 

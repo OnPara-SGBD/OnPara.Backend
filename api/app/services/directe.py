@@ -56,6 +56,8 @@ def train_out(state: dict[str, str], trip_id: str | None = None,
         next_stop_name=state.get("next_stop_name") or None,
         lat=_float(state.get("lat")),
         lon=_float(state.get("lon")),
+        heading=_int(state.get("heading")),
+        stop_status=stop if (stop := state.get("stop_status")) in ("aturat", "arribant", "en_cami") else None,
         updated_at=state.get("updated_at") or None,
         age_s=age_s(state.get("updated_at")),
     )

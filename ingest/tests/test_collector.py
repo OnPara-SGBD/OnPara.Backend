@@ -69,14 +69,17 @@ def test_only_rodalies_and_both_feeds_joined():
     assert train.route == "R4"
 
 
-def test_next_stop_depends_on_whether_the_train_is_stopped():
+def test_next_stop_is_the_one_of_the_delay():
+    """Renfe posa a la posició l'última estació per on ha passat; la del retard és la següent."""
     trains = build_trains(
-        trip_updates(("5135X1R1", 0, "79412", False), ("5135X2R1", 0, "71801", False)),
-        positions(("5135X1R1", 41.4, 2.2, "79500", "INCOMING_AT"),
-                  ("5135X2R1", 41.4, 2.2, "72305", "STOPPED_AT")),
+        trip_updates(("5136J1R1", 0, "79412", False), ("5136J2R1", 0, "71801", False)),
+        positions(("5136J1R1", 41.4, 2.2, "79500", "IN_TRANSIT_TO"),
+                  ("5136J2R1", 41.4, 2.2, "72305", "STOPPED_AT"),
+                  ("5136J3R1", 41.4, 2.2, "72400", "INCOMING_AT")),
     )
-    assert trains["5135X1R1"].next_stop_id == "79500"  # hi va: és la propera
-    assert trains["5135X2R1"].next_stop_id == "71801"  # hi és aturat: la propera és la del retard
+    assert trains["5136J1R1"].next_stop_id == "79412"  # ha sortit de 79500 i va cap a 79412
+    assert trains["5136J2R1"].next_stop_id == "71801"  # aturat a 72305: la propera és 71801
+    assert trains["5136J3R1"].next_stop_id == "72400"  # sense retard: la de la posició
 
 
 def test_events_follow_the_contract():

@@ -23,6 +23,9 @@ class TrainOut(BaseModel):
     next_stop_name: str | None = None
     lat: float | None = None
     lon: float | None = None
+    heading: int | None = Field(default=None, description="Cap on va el tren, en graus (0 = nord, 90 = est)")
+    stop_status: Literal["aturat", "arribant", "en_cami"] | None = Field(
+        default=None, description="Aturat a la propera parada, arribant-hi o en camí (Renfe)")
     updated_at: str | None = Field(default=None, description="Quan va arribar la dada de Renfe (ISO 8601, UTC)")
     age_s: int | None = Field(default=None, description="Fa quants segons de la dada (RF-15: \"fa 20 s\")")
 
