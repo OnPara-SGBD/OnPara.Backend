@@ -459,6 +459,11 @@ CREATE TABLE IF NOT EXISTS habitual_days (
 );
 
 ALTER TABLE tickets ADD COLUMN IF NOT EXISTS habitual_id bigint REFERENCES habituals (id) ON DELETE SET NULL;
+-- Un mateix tren es pot guardar més d'un cop el mateix dia si és amb un altre tram (Girona -> Figueres i
+-- Flaçà -> Figueres): no es pot repetir el mateix tren, dia, origen i destinació
+ALTER TABLE tickets DROP CONSTRAINT IF EXISTS tickets_user_id_trip_id_service_date_key;
+CREATE UNIQUE INDEX IF NOT EXISTS tickets_user_trip_stretch_key
+    ON tickets (user_id, trip_id, service_date, origin_stop_id, destination_stop_id);
 """
 _schema_ready = False
 
@@ -473,7 +478,7 @@ async def ensure_schema() -> None:
 
 
 class TicketExists(Exception):
-    """L'usuari ja té aquest tren aquest dia a la cartera (UNIQUE de tickets)."""
+    """L'usuari ja té aquest tren aquest dia i amb aquest mateix tram a la cartera (tickets_user_trip_stretch_key)."""
 
 
 @dataclass(frozen=True)
@@ -587,7 +592,7 @@ async def create_habitual_ticket(
             """
             INSERT INTO tickets (user_id, trip_id, service_date, origin_stop_id, destination_stop_id, habitual_id)
             VALUES (%s, %s, %s, %s, %s, %s)
-            ON CONFLICT (user_id, trip_id, service_date) DO NOTHING
+            ON CONFLICT DO NOTHING
             RETURNING id
             """,
             (user_id, trip_id, service_date, origin, destination, habitual_id),

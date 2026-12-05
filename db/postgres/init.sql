@@ -129,8 +129,8 @@ CREATE TABLE tickets (
     origin_stop_id       text NOT NULL REFERENCES stations (stop_id),
     destination_stop_id  text NOT NULL REFERENCES stations (stop_id),
     source               text NOT NULL DEFAULT 'manual' CHECK (source IN ('manual', 'ocr')),
-    created_at           timestamptz NOT NULL DEFAULT now(),
-    UNIQUE (user_id, trip_id, service_date)
+    created_at           timestamptz NOT NULL DEFAULT now()
+    -- únic per tram (tickets_user_trip_stretch_key, més avall amb els habituals)
 );
 
 -- Trajectes habituals (bloc 2, RF-07): "Girona -> Sants, de dilluns a divendres, el de les 08:05"
@@ -154,6 +154,11 @@ CREATE TABLE IF NOT EXISTS habitual_days (
 );
 
 ALTER TABLE tickets ADD COLUMN IF NOT EXISTS habitual_id bigint REFERENCES habituals (id) ON DELETE SET NULL;
+-- Un mateix tren es pot guardar més d'un cop el mateix dia si és amb un altre tram (Girona -> Figueres i
+-- Flaçà -> Figueres): no es pot repetir el mateix tren, dia, origen i destinació
+ALTER TABLE tickets DROP CONSTRAINT IF EXISTS tickets_user_id_trip_id_service_date_key;
+CREATE UNIQUE INDEX IF NOT EXISTS tickets_user_trip_stretch_key
+    ON tickets (user_id, trip_id, service_date, origin_stop_id, destination_stop_id);
 
 -- "He pujat" (RF-16); gps_verified si era a menys de 200 m del tren (RF-17)
 CREATE TABLE checkins (

@@ -100,6 +100,11 @@ CREATE TABLE IF NOT EXISTS habitual_days (
     PRIMARY KEY (habitual_id, service_date)
 );
 ALTER TABLE tickets ADD COLUMN IF NOT EXISTS habitual_id bigint REFERENCES habituals (id) ON DELETE SET NULL;
+-- Un mateix tren es pot guardar més d'un cop el mateix dia si és amb un altre tram (Girona -> Figueres i
+-- Flaçà -> Figueres): no es pot repetir el mateix tren, dia, origen i destinació
+ALTER TABLE tickets DROP CONSTRAINT IF EXISTS tickets_user_id_trip_id_service_date_key;
+CREATE UNIQUE INDEX IF NOT EXISTS tickets_user_trip_stretch_key
+    ON tickets (user_id, trip_id, service_date, origin_stop_id, destination_stop_id);
 """
 
 LIVE_TTL = 2 * 3600    # train:{trip_id}
