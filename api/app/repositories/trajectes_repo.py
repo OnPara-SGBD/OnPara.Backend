@@ -727,6 +727,28 @@ async def mark_habituals_done(user_id: int, day: date) -> None:
     await redis.set(_habituals_done_key(user_id, day), 1, ex=36 * 3600)
 
 
+async def delete_tickets(user_id: int, ticket_ids: list[int]) -> None:
+    """Treu de la cartera aquests bitllets (només si són de l'usuari)."""
+    if not ticket_ids:
+        return
+    async with pool.connection(timeout=3) as conn:
+        await conn.execute("DELETE FROM tickets WHERE user_id = %s AND id = ANY(%s)", (user_id, ticket_ids))
+
+
+async def unmark_habitual_days(habitual_id: int, since: date, weekdays: list[int]) -> None:
+    """Oblida els dies a partir de since que ja no són de l'habitual: si algun dia s'hi torna a posar,
+    el seu tren es tornarà a afegir a la cartera."""
+    async with pool.connection(timeout=3) as conn:
+        await conn.execute(
+            """
+            DELETE FROM habitual_days
+             WHERE habitual_id = %s AND service_date >= %s
+               AND NOT ((extract(isodow FROM service_date)::int - 1) = ANY (%s))
+            """,
+            (habitual_id, since, weekdays),
+        )
+
+
 async def mark_habitual_day(habitual_id: int, day: date) -> None:
     async with pool.connection(timeout=3) as conn:
         await conn.execute(

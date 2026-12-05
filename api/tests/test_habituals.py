@@ -29,7 +29,8 @@ def _habitual(id_=1, departure="08:05", weekdays=(0, 1, 2, 3, 4), remind=15):
 def db(monkeypatch, fake_users):
     """Un horari amb trens a les 07:35, 08:05 i 08:35 cada dia feiner (el cap de setmana no n'hi ha)."""
     fake_users.add("demo", "x")
-    state = {"habituals": [], "pending": {}, "days": [], "tickets": [], "reminders": [], "done": set()}
+    state = {"habituals": [], "pending": {}, "days": [], "tickets": [], "reminders": [], "done": set(),
+             "deleted": [], "unmarked": []}
 
     async def find(origin, destination, day, after_s, limit):
         if day.weekday() >= 5:
@@ -80,6 +81,12 @@ def db(monkeypatch, fake_users):
     async def cancel(ticket_id):
         state["reminders"].append(("cancel", ticket_id))
 
+    async def delete_tickets(user_id, ticket_ids):
+        state["deleted"].extend(ticket_ids)
+
+    async def unmark(habitual_id, since, weekdays):
+        state["unmarked"].append((habitual_id, since, sorted(weekdays)))
+
     async def done(user_id, day):
         return (user_id, day) in state["done"]
 
@@ -92,7 +99,8 @@ def db(monkeypatch, fake_users):
                      ("list_habituals", list_habituals), ("delete_habitual", delete_habitual),
                      ("get_habitual", get_habitual), ("update_habitual", update_habitual),
                      ("habitual_tickets_from", habitual_tickets), ("cancel_reminder", cancel),
-                     ("habituals_done", done), ("mark_habituals_done", mark_done)]:
+                     ("habituals_done", done), ("mark_habituals_done", mark_done),
+                     ("delete_tickets", delete_tickets), ("unmark_habitual_days", unmark)]:
         monkeypatch.setattr(trajectes_repo, name, fn)
     monkeypatch.setattr(service, "now_local", lambda: NOW)
     return state
@@ -175,8 +183,17 @@ def test_habitual_validation(client, db):
 
 
 def test_delete_a_habitual(client, db):
+    db["habituals"] = [_habitual(7)]
     assert client.delete("/habituals/7").status_code == 204
     assert client.delete("/habituals/8").status_code == 404
+
+
+def test_deleting_a_habitual_removes_its_upcoming_tickets(client, db):
+    # Són les 07:00 de dijous: els bitllets d'avui (08:05) i de demà encara no han sortit
+    db["habituals"] = [_habitual(7)]
+    client.delete("/habituals/7")
+    assert db["deleted"] == [101, 102]
+    assert ("cancel", 101) in db["reminders"] and ("cancel", 102) in db["reminders"]
 
 
 # --- Avisos ---------------------------------------------------------------------------
@@ -277,3 +294,27 @@ def test_the_job_does_every_user_and_survives_errors(db, monkeypatch):
     monkeypatch.setattr(service, "materialize_habituals", materialize)
     assert asyncio.run(job.run_once()) == 3
     assert seen == [1, 2, 3]  # el 2 falla, però el 3 es fa igualment
+
+
+def test_removing_a_day_removes_its_upcoming_ticket(client, db):
+    # De dilluns a divendres; es treu el divendres (demà): el bitllet de demà fora, el d'avui (dijous) es queda
+    db["habituals"] = [_habitual(7, "08:05", (0, 1, 2, 3, 4), 15)]
+    assert client.patch("/habituals/7", json={"weekdays": [0, 1, 2, 3]}).status_code == 200
+    assert db["deleted"] == [102]
+    assert ("cancel", 102) in db["reminders"] and ("cancel", 101) not in db["reminders"]
+    # El divendres s'oblida a habitual_days: si s'hi torna a posar, el tren tornarà a la cartera
+    assert db["unmarked"] == [(7, TODAY, [0, 1, 2, 3])]
+
+
+def test_a_ticket_that_has_left_stays(client, db, monkeypatch):
+    # Ja són les 09:00: el d'avui (08:05) ha sortit i es queda a "Anteriors" encara que es tregui el dijous
+    monkeypatch.setattr(service, "now_local", lambda: datetime(2026, 11, 19, 9, 0, tzinfo=service.MADRID))
+    db["habituals"] = [_habitual(7, "08:05", (0, 1, 2, 3, 4), 15)]
+    client.patch("/habituals/7", json={"weekdays": [0, 1, 2]})
+    assert db["deleted"] == [102]  # només el de demà (divendres)
+
+
+def test_changing_only_the_reminder_removes_nothing(client, db):
+    db["habituals"] = [_habitual(7, "08:05", (0, 1, 2, 3, 4), 15)]
+    client.patch("/habituals/7", json={"remind_min": 5})
+    assert db["deleted"] == [] and db["unmarked"] == []
